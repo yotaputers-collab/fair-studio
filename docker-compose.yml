@@ -1,0 +1,59 @@
+# Start:  cp .env.example .env  (edit it)  &&  docker compose up --build
+# Test:   docker compose --profile test run --rm test
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: fairstudio
+      POSTGRES_USER: fairstudio_owner
+      POSTGRES_PASSWORD: ${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # run once, on first start of an empty volume, in this order
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ./db/init/02_roles.sh:/docker-entrypoint-initdb.d/02_roles.sh:ro
+    healthcheck:
+      # TCP check on purpose: during first-time init the temporary server listens on the socket only
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U fairstudio_owner -d fairstudio"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    # not published to the host: only the api container can reach it
+
+  api:
+    build:
+      context: .
+      target: runtime
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      # the application uses the restricted role, so row-level security always applies
+      DATABASE_URL: postgresql://fairstudio_app:${APP_DB_PASSWORD}@db:5432/fairstudio
+      API_KEY: ${API_KEY:?set API_KEY in .env}
+    ports:
+      - "127.0.0.1:8000:8000"   # local only; put a TLS reverse proxy in front for anything else
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+  test:
+    profiles: ["test"]
+    build:
+      context: .
+      target: test
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      TEST_DB_OWNER_URL: postgresql://fairstudio_owner:${DB_OWNER_PASSWORD}@db:5432/fairstudio
+      TEST_DB_APP_URL: postgresql://fairstudio_app:${APP_DB_PASSWORD}@db:5432/fairstudio
+
+volumes:
+  pgdata:

@@ -1,0 +1,73 @@
+"""Row-level security tests. Need a real Postgres built from db/schema.sql + db/init/02_roles.sh.
+Set TEST_DB_OWNER_URL (owner/superuser) and TEST_DB_APP_URL (the application role) to run; skipped otherwise."""
+import os
+import pytest
+
+psycopg = pytest.importorskip("psycopg")
+OWNER, APP = os.environ.get("TEST_DB_OWNER_URL"), os.environ.get("TEST_DB_APP_URL")
+pytestmark = pytest.mark.skipif(not (OWNER and APP), reason="no test database configured")
+
+
+@pytest.fixture()
+def orgs():
+    with psycopg.connect(OWNER, autocommit=True) as o:
+        a = o.execute("INSERT INTO organisations(name) VALUES ('rls-test-A') RETURNING id").fetchone()[0]
+        b = o.execute("INSERT INTO organisations(name) VALUES ('rls-test-B') RETURNING id").fetchone()[0]
+        for org, code in ((a, "A-1"), (b, "B-1")):
+            o.execute("INSERT INTO scenarios(org_id, code, name) VALUES (%s, %s, 'x')", (org, code))
+        yield str(a), str(b)
+        o.execute("DELETE FROM audit_log WHERE org_id IN (%s, %s)", (a, b))
+        o.execute("DELETE FROM scenarios WHERE org_id IN (%s, %s)", (a, b))
+        o.execute("DELETE FROM organisations WHERE id IN (%s, %s)", (a, b))
+
+
+def codes(cur):
+    return sorted(r[0] for r in cur.execute("SELECT code FROM scenarios WHERE code IN ('A-1','B-1')").fetchall())
+
+
+def test_no_org_set_sees_nothing(orgs):
+    with psycopg.connect(APP) as c:
+        assert codes(c) == []
+
+
+def test_each_org_sees_only_its_own_rows(orgs):
+    a, b = orgs
+    with psycopg.connect(APP) as c:
+        c.execute("SELECT set_config('app.org_id', %s, true)", (a,))
+        assert codes(c) == ["A-1"]
+        c.rollback()
+        c.execute("SELECT set_config('app.org_id', %s, true)", (b,))
+        assert codes(c) == ["B-1"]
+
+
+def test_cannot_write_into_another_org(orgs):
+    a, b = orgs
+    with psycopg.connect(APP) as c:
+        c.execute("SELECT set_config('app.org_id', %s, true)", (a,))
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute("INSERT INTO scenarios(org_id, code, name) VALUES (%s, 'EVIL', 'x')", (b,))
+        c.rollback()
+        c.execute("SELECT set_config('app.org_id', %s, true)", (a,))
+        assert c.execute("UPDATE scenarios SET name='hacked' WHERE org_id = %s", (b,)).rowcount == 0
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):  # child tables are protected too
+            c.rollback(); c.execute("SELECT set_config('app.org_id', %s, true)", (a,))
+            c.execute("INSERT INTO assets(org_id, name) VALUES (%s, 'x')", (b,))
+
+
+def test_audit_log_is_append_only_for_the_app_role(orgs):
+    a, _ = orgs
+    with psycopg.connect(APP) as c:
+        c.execute("SELECT set_config('app.org_id', %s, true)", (a,))
+        c.execute("INSERT INTO audit_log(org_id, type) VALUES (%s, 'test')", (a,))
+        assert c.execute("SELECT count(*) FROM audit_log WHERE type='test'").fetchone()[0] == 1
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute("UPDATE audit_log SET type='edited'")
+        c.rollback()
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute("DELETE FROM audit_log")
+
+
+def test_app_role_is_not_privileged():
+    with psycopg.connect(APP) as c:
+        sup, bypass = c.execute("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user").fetchone()
+        assert not sup and not bypass
