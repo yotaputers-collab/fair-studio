@@ -51,6 +51,10 @@ class Control:
             return cls(id, name, tef_red, vuln_red, lm_red, True, partial_coverage)
         return cls(id, name, tef_red, vuln_red, lm_red, False, 1.0)
 
+    def full_reductions(self) -> tuple[float, float, float]:
+        """Effect if the control were fully in place (used for the 'proposed' case)."""
+        return self.tef_red, self.vuln_red, self.lm_red
+
     def reductions(self) -> tuple[float, float, float]:
         c = self.coverage
         return self.tef_red * c, self.vuln_red * c, self.lm_red * c
@@ -84,24 +88,25 @@ def combine_reductions(reductions: Iterable[float]) -> float:
 
 def reductions_for(controls: Iterable[Control], case: str | Iterable[str]) -> tuple[float, float, float]:
     """Combined (tef, vuln, lm) reductions.
-    case: 'inherent' (none) | 'current' (implemented) | 'proposed' (all) | iterable of control ids
-    added to the implemented ones (a what-if)."""
+    case: 'inherent' (none) | 'current' (implemented, scaled by coverage) | 'proposed' (all controls at FULL effect,
+    as in the workbook) | iterable of control ids added to the implemented ones (a what-if, new ones at full effect)."""
     controls = tuple(controls)
     if case == "inherent":
         chosen: tuple[Control, ...] = ()
     elif case == "current":
         chosen = tuple(c for c in controls if c.implemented)
     elif case == "proposed":
-        chosen = controls
+        return _combine_all([c.full_reductions() for c in controls])
     else:
         extra = set(case)
-        chosen = tuple(c for c in controls if c.implemented or c.id in extra)
-    rs = [c.reductions() for c in chosen]
-    return (
-        combine_reductions(r[0] for r in rs),
-        combine_reductions(r[1] for r in rs),
-        combine_reductions(r[2] for r in rs),
-    )
+        rs = [c.reductions() if c.implemented else c.full_reductions()
+              for c in controls if c.implemented or c.id in extra]
+        return _combine_all(rs)
+    return _combine_all([c.reductions() for c in chosen])
+
+
+def _combine_all(rs: list[tuple[float, float, float]]) -> tuple[float, float, float]:
+    return (combine_reductions(r[0] for r in rs), combine_reductions(r[1] for r in rs), combine_reductions(r[2] for r in rs))
 
 
 def sample(r: Range3, n: int, rng: np.random.Generator, dist: Dist) -> np.ndarray:

@@ -106,3 +106,11 @@ def test_same_seed_same_result_and_controls_reduce_risk():
 def test_validation():
     with pytest.raises(ValueError): Range3(5, 1, 9)
     with pytest.raises(ValueError): combine_reductions([1.2])
+
+
+def test_proposed_counts_partial_controls_at_full_effect():
+    partial = Control("C1", "x", vuln_red=0.4, implemented=True, coverage=0.5)
+    other = Control("C2", "y", vuln_red=0.5)
+    assert reductions_for([partial, other], "current")[1] == pytest.approx(0.2)            # half of 0.4
+    assert reductions_for([partial, other], "proposed")[1] == pytest.approx(1 - 0.6 * 0.5)  # full 0.4 and 0.5
+    assert reductions_for([partial, other], ["C2"])[1] == pytest.approx(1 - 0.8 * 0.5)      # partial stays half, C2 full

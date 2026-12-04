@@ -1,4 +1,5 @@
 # Start:  cp .env.example .env  (edit it)  &&  docker compose up --build
+# Open:   http://127.0.0.1:3000  (user interface)    http://127.0.0.1:8000/docs  (API)
 # Test:   docker compose --profile test run --rm test
 services:
   db:
@@ -36,6 +37,24 @@ services:
       API_KEY: ${API_KEY:?set API_KEY in .env}
     ports:
       - "127.0.0.1:8000:8000"   # local only; put a TLS reverse proxy in front for anything else
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+  web:
+    build:
+      context: ./web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      API_KEY: ${API_KEY:?set API_KEY in .env}   # added by the web server to API calls; never sent to the browser
+    ports:
+      - "127.0.0.1:3000:8080"   # the user interface
     read_only: true
     tmpfs:
       - /tmp

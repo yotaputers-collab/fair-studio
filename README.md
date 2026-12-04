@@ -13,12 +13,14 @@ suggestions always show their basis. This is the **foundation (phase 1)**; the U
 | Skills as `SKILL.md` folders | `skills/` | 3 starter skills |
 | Multi-tenant database (Postgres 16, row-level security, restricted app role, append-only audit log) | `db/schema.sql`, `db/init/02_roles.sh` | Run and tested on real Postgres (5 isolation tests) |
 | HTTP API: `/health`, `/health/db`, `/skills`, `/simulate` (API-key protected) | `src/fairstudio/api.py` | Done, tested |
-| Docker: image, compose stack (api + Postgres), test image | `Dockerfile`, `docker-compose.yml` | Written; **not built here** (see below) |
+| Web app, slice 1: scenario wizard (Scenario, Estimate, Controls) and plain-language results with chart, on the real `/simulate` | `web/` | Done: 17 tests, type-checked, production build |
+| Docker: images and compose stack (web + api + Postgres), test image | `Dockerfile`, `docker-compose.yml` | Written; **not built here** (see below) |
 | CLI to run a scenario from JSON | `python -m fairstudio.cli examples/scn_01.json` | Done |
 
 ## Run with Docker
     cp .env.example .env          # then replace every value with your own secrets
-    docker compose up --build     # Postgres 16 + API on http://127.0.0.1:8000
+    docker compose up --build     # Postgres 16, API and web app
+    # user interface:  http://127.0.0.1:3000      API docs:  http://127.0.0.1:8000/docs
     curl http://127.0.0.1:8000/health
     curl -X POST http://127.0.0.1:8000/simulate -H "X-API-Key: <API_KEY from .env>" -H "Content-Type: application/json" \
          -d "{\"scenario\": $(cat examples/scn_01.json), \"n\": 10000, \"seed\": 1, \"appetite\": 50000000}"
@@ -27,7 +29,14 @@ What the setup does: the database starts empty and runs `schema.sql`, then creat
 bypass row-level security or edit the audit log. The API connects as that role. The database port is not published. The API listens
 on 127.0.0.1 only, runs as a non-root user with a read-only filesystem and no extra capabilities.
 
+**The web app (slice 1)** lets you build a scenario (or load SCN-01 from your workbook), enter minimum / most likely / maximum
+values with plain-language checks, list controls, run the simulation and read the result: averages, bad-year figures, a chart,
+what drives the result, and a CSV download. Nothing is saved yet, and there is no login or AI. The web server forwards only
+`/api/simulate` and `/api/health`, and adds the access key itself, so the key never reaches the browser. For that reason anyone who
+can open port 3000 can run simulations: keep it local until login is built.
+
 **Honest limits**
+- The web app is tested with component tests (no real browser) and its web server config with a real nginx. Its Docker image is not built here.
 - I could not run Docker where this was built. The Dockerfile and compose file are untested as images. I did test every step they
   perform: a clean install, the API as an unprivileged user, the init scripts against real Postgres 16, and all 47 tests.
   Expect to run `docker compose up --build` once and report any error.
@@ -71,7 +80,7 @@ pages as untrusted, and queues evidence additions and value changes for human ap
 ## Roadmap
 1. **Foundation (this)**: engine, harness, schema.
 2. Real authentication, organisations/users/roles on the API (the schema and Docker stack exist); Excel import (Control_Library, SCN sheets).
-3. Web app: dashboard, scenario wizard (steps 1-6), risk register + reviewer approval, control library + what-if.
+3. Web app: slice 1 done (wizard + results). Next: saving, dashboard, risk register + reviewer approval, control library + what-if.
 4. Attach a model provider behind `LLMClient`; context/asset insights; evidence library; AI suggestions with basis.
 5. Reports (PDF/Word/PowerPoint), notifications, audit views, tablet/phone layouts.
 
