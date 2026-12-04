@@ -12,6 +12,8 @@ dependencies = [
   "fastapi>=0.110",
   "uvicorn[standard]>=0.29",
   "psycopg[binary]>=3.1",
+  # opentelemetry-api 1.46 breaks FastAPI 0.165 (get_logger signature). Keep below it until FastAPI supports it.
+  "opentelemetry-api>=1.30,<1.46",
 ]
 
 [project.optional-dependencies]

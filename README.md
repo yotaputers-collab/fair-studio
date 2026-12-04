@@ -43,7 +43,9 @@ can open port 3000 can run simulations: keep it local until login is built.
 - Database init scripts run only on the first start of an empty volume. Changing a password in `.env` later needs
   `ALTER ROLE` or `docker compose down -v` (which deletes the data).
 - Authentication is one shared API key. There is no user login, TLS or per-organisation access yet. Do not expose the port.
-- Dependencies are lower-bounded, not locked. Pin them (a lock file) before production.
+- Python dependencies are pinned in `constraints.txt` (used by both Docker images). A build once failed because an unpinned library
+  released a breaking update (opentelemetry-api 1.46 with FastAPI 0.165). To update, change versions in a clean environment,
+  run the tests, then regenerate the file with `pip freeze`. The web app is pinned by `web/package-lock.json`.
 - No backups are configured for the `pgdata` volume.
 
 ## Run without Docker
