@@ -1,16 +1,19 @@
-"""HTTP API (phase 1): health checks, skill list and the simulation engine.
-Authentication is a single shared API key for now (X-API-Key). Real user login, organisations and roles come next."""
+"""HTTP API: health checks, sign-in, organisations and members, skill list and the simulation engine.
+Access is by session cookie (see auth.py). State-changing requests must carry the header X-Requested-With: fairstudio,
+which a web page on another site cannot add (cross-site request protection)."""
 from __future__ import annotations
 
-import hmac
 import os
 import secrets
 from typing import Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .agent.skills import load_skills
+from .auth import Ctx, get_ctx, require_analyst
+from .routes import auth_router, orgs_router
 from .engine import ENGINE_VERSION, Control, Range3, Scenario, draw, annual_losses, reductions_for, sensitivity, Result
 
 app = FastAPI(title="FAIR Studio API", version=ENGINE_VERSION)
@@ -18,12 +21,17 @@ app = FastAPI(title="FAIR Studio API", version=ENGINE_VERSION)
 Triple = list[float]
 
 
-def require_key(x_api_key: str | None = Header(default=None)) -> None:
-    expected = os.environ.get("API_KEY", "")
-    if not expected:
-        raise HTTPException(503, "API_KEY is not configured")
-    if not x_api_key or not hmac.compare_digest(x_api_key.encode(), expected.encode()):
-        raise HTTPException(401, "invalid API key")
+@app.middleware("http")
+async def require_csrf_header(request: Request, call_next):
+    if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("x-requested-with") != "fairstudio":
+        return JSONResponse({"detail": "missing X-Requested-With header"}, status_code=403)
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"  # responses are personal: never keep them in a cache
+    return response
+
+
+app.include_router(auth_router)
+app.include_router(orgs_router)
 
 
 class ControlIn(BaseModel):
@@ -74,14 +82,14 @@ def health_db() -> dict:
     return {"status": "ok"}
 
 
-@app.get("/skills", dependencies=[Depends(require_key)])
-def skills() -> list[dict]:
+@app.get("/skills")
+def skills(ctx: Ctx = Depends(get_ctx)) -> list[dict]:
     found = load_skills(os.environ.get("SKILLS_DIR", "skills"))
     return [{"name": s.name, "description": s.description, "tools": list(s.tools)} for s in found.values()]
 
 
-@app.post("/simulate", dependencies=[Depends(require_key)])
-def simulate_endpoint(req: SimulateIn) -> dict:
+@app.post("/simulate")
+def simulate_endpoint(req: SimulateIn, ctx: Ctx = Depends(require_analyst)) -> dict:
     s = req.scenario
     try:
         scenario = Scenario(s.id, s.name, Range3(*s.tef), Range3(*s.vuln), Range3(*s.primary), Range3(*s.secondary),

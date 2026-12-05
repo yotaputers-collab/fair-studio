@@ -41,3 +41,11 @@ table { width:100%; border-collapse:collapse; } th,td { text-align:left; padding
   .app { flex-direction:column; } .sb { width:auto; flex-direction:row; flex-wrap:wrap; padding:10px; } .org, .logo { padding:4px 8px; margin:0; }
   main { padding:16px; } .kpis { grid-template-columns:repeat(2,1fr); } .triple, .triple.wide { grid-template-columns:1fr 1fr; } .bar span { width:130px; }
 }
+.center { min-height:100vh; display:flex; align-items:center; justify-content:center; padding:16px; }
+.card.narrow { width:100%; max-width:420px; margin:0; } .logo.dark { color:var(--dark); padding:0 0 6px; }
+button.nv { text-align:left; background:none; border:0; color:inherit; font:inherit; cursor:pointer; width:100%; }
+button.nv.on { background:#1C4A50; color:#fff; font-weight:600; } button.nv:disabled { opacity:.5; cursor:default; }
+.org select { margin:4px 0; } .spacer { flex:1; } .who { padding:6px 12px; color:#9DB8BB; font-size:12px; overflow-wrap:anywhere; }
+.inline { margin-top:8px; display:flex; flex-direction:column; gap:6px; align-items:flex-start; } .inline input { width:220px; }
+.triple.wide2 { grid-template-columns:2fr 1.5fr 1fr; }
+td select { width:auto; }

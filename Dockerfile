@@ -13,11 +13,13 @@ RUN pip install -c constraints.txt ".[dev]"
 COPY tests ./tests
 COPY examples ./examples
 COPY skills ./skills
+COPY db/migrations ./db/migrations
 CMD ["pytest", "-q"]
 
 # Runtime image (default, must stay last)
 FROM base AS runtime
 COPY skills ./skills
+COPY db/migrations ./migrations
 RUN useradd --system --uid 10001 --no-create-home app
 USER app
 ENV SKILLS_DIR=/app/skills

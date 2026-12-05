@@ -1,93 +1,87 @@
 # FAIR Studio
 
-FAIR cyber risk quantification: multi-organisation, multi-user, wizard-led, with an AI agent harness whose
-suggestions always show their basis. This is the **foundation (phase 1)**; the UI follows the approved mockup.
+FAIR cyber risk quantification: multi-organisation, multi-user, wizard-led, with an AI agent harness whose suggestions always
+show their basis.
 
 ## What is built
 | Part | Where | State |
 |---|---|---|
-| FAIR Monte Carlo engine (triangular default; uniform / PERT available; controls, what-ifs, sensitivity) | `src/fairstudio/engine.py` | Done, tested |
-| Reproduces your workbook's formulas and summary figures | `tests/test_engine.py` | Done |
-| Agent harness: skills, tools, approval gate, basis rule, roles, audit | `src/fairstudio/agent/` | Done, tested; no model attached |
-| Research: derive a range from cited data points | `src/fairstudio/research.py` | Done, tested; no search provider attached |
-| Skills as `SKILL.md` folders | `skills/` | 3 starter skills |
-| Multi-tenant database (Postgres 16, row-level security, restricted app role, append-only audit log) | `db/schema.sql`, `db/init/02_roles.sh` | Run and tested on real Postgres (5 isolation tests) |
-| HTTP API: `/health`, `/health/db`, `/skills`, `/simulate` (API-key protected) | `src/fairstudio/api.py` | Done, tested |
-| Web app, slice 1: scenario wizard (Scenario, Estimate, Controls) and plain-language results with chart, on the real `/simulate` | `web/` | Done: 17 tests, type-checked, production build |
-| Docker: images and compose stack (web + api + Postgres), test image | `Dockerfile`, `docker-compose.yml` | Written; **not built here** (see below) |
-| CLI to run a scenario from JSON | `python -m fairstudio.cli examples/scn_01.json` | Done |
+| FAIR Monte Carlo engine (triangular default; uniform and PERT available; controls, what-ifs, sensitivity) | `src/fairstudio/engine.py` | Done, tested against your workbook |
+| Agent harness: skills, tools, approval gate, basis rule, roles, audit; automatic research with citations | `src/fairstudio/agent/`, `research.py`, `skills/` | Done, tested; no model or search provider attached yet |
+| **Sign-in, organisations, roles, sessions** | `auth.py`, `routes.py`, `admin.py` | **Done (this stage), tested on real Postgres** |
+| Database: Postgres 16, migrations, row-level security, restricted app role, append-only audit log | `db/migrations/`, `migrate.py` | Done, tested |
+| HTTP API: health, sign-in, members, skills, simulate | `api.py` | Done |
+| Web app: sign-in, organisation switcher, People page (admins), scenario wizard and results | `web/` | Done |
+| Docker: db, migrate, api, web (+ test) | `docker-compose.yml`, `Dockerfile`, `web/Dockerfile` | Written; **not built where this was developed** (see limits) |
+| Saving scenarios, risk register, approvals, evidence, reports, Excel import | | Not yet |
 
 ## Run with Docker
-    cp .env.example .env          # then replace every value with your own secrets
-    docker compose up --build     # Postgres 16, API and web app
-    # user interface:  http://127.0.0.1:3000      API docs:  http://127.0.0.1:8000/docs
-    curl http://127.0.0.1:8000/health
-    curl -X POST http://127.0.0.1:8000/simulate -H "X-API-Key: <API_KEY from .env>" -H "Content-Type: application/json" \
-         -d "{\"scenario\": $(cat examples/scn_01.json), \"n\": 10000, \"seed\": 1, \"appetite\": 50000000}"
-    docker compose --profile test run --rm test      # all tests, including the database isolation tests
-What the setup does: the database starts empty and runs `schema.sql`, then creates a restricted role (`fairstudio_app`) that cannot
-bypass row-level security or edit the audit log. The API connects as that role. The database port is not published. The API listens
-on 127.0.0.1 only, runs as a non-root user with a read-only filesystem and no extra capabilities.
+    cp .env.example .env          # replace the two passwords (openssl rand -hex 24); leave the rest
+    docker compose up --build     # database, migrations, API, web app
 
-**The web app (slice 1)** lets you build a scenario (or load SCN-01 from your workbook), enter minimum / most likely / maximum
-values with plain-language checks, list controls, run the simulation and read the result: averages, bad-year figures, a chart,
-what drives the result, and a CSV download. Nothing is saved yet, and there is no login or AI. The web server forwards only
-`/api/simulate` and `/api/health`, and adds the access key itself, so the key never reaches the browser. For that reason anyone who
-can open port 3000 can run simulations: keep it local until login is built.
+Create the first organisation and its admin (asks for a password, 12+ characters):
 
-**Honest limits**
-- The web app is tested with component tests (no real browser) and its web server config with a real nginx. Its Docker image is not built here.
-- I could not run Docker where this was built. The Dockerfile and compose file are untested as images. I did test every step they
-  perform: a clean install, the API as an unprivileged user, the init scripts against real Postgres 16, and all 47 tests.
-  Expect to run `docker compose up --build` once and report any error.
-- Database init scripts run only on the first start of an empty volume. Changing a password in `.env` later needs
-  `ALTER ROLE` or `docker compose down -v` (which deletes the data).
-- Authentication is one shared API key. There is no user login, TLS or per-organisation access yet. Do not expose the port.
-- `API_KEY` may contain any visible characters except double quotes, backslashes and dollar signs (and no spaces or line breaks).
-  A hex key from `openssl rand -hex 32` is the safest choice.
-- Python dependencies are pinned in `constraints.txt` (used by both Docker images). A build once failed because an unpinned library
-  released a breaking update (opentelemetry-api 1.46 with FastAPI 0.165). To update, change versions in a clean environment,
-  run the tests, then regenerate the file with `pip freeze`. The web app is pinned by `web/package-lock.json`.
-- No backups are configured for the `pgdata` volume.
+    docker compose run --rm api python -m fairstudio.admin create-org-admin --org "My Organisation" --email you@example.com --name "Your Name"
+
+Then open **http://127.0.0.1:3000** and sign in. API docs for developers: http://127.0.0.1:8000/docs.
+Run all tests (including the database ones): `docker compose --profile test run --rm test`.
+
+**Upgrading from the earlier version (shared access key):** just `docker compose up --build`. The `migrate` service recognises your
+existing database, keeps your data and adds the sign-in tables. `API_KEY` in your old `.env` is no longer used. Then create your
+admin with the command above.
+
+### How people and access work
+- Each organisation has its own people and data. A person can belong to several organisations with a different role in each, and
+  switches between them in the sidebar. Database row-level security keeps organisations apart even if application code has a bug.
+- Roles: **Admin** (manages people, runs simulations), **Analyst** (builds scenarios, runs simulations), **Reviewer** (will approve
+  scenarios; cannot simulate), **Viewer** (read only). An organisation always keeps at least one active admin.
+- Admins add people with a temporary password; the person must choose their own at first sign-in. Admins can switch people off
+  (they are signed out at once) and reset passwords.
+- Sessions are a random token in an HttpOnly cookie (12 hours; only a hash is stored). Passwords use Argon2. Five wrong attempts
+  lock that email and address for 15 minutes. State-changing requests must carry `X-Requested-With: fairstudio`, which another website
+  cannot add. Every change to people is recorded in the audit log; sign-ins are recorded separately.
+
+### Honest limits
+- I could not run Docker where this was developed. Every step the containers perform was tested another way: clean installs from the
+  pinned versions, the migration runner and first-admin command against real Postgres 16, the API behind a real nginx using the
+  exact config, and all tests. Expect to run `docker compose up --build` once and report any error.
+- No self-service "forgot password", email invitations, two-factor sign-in or single sign-on yet. An admin resets passwords.
+- Organisations are created from the command line only. There is no screen for the audit log yet.
+- The lockout counter is in memory: it resets when the API restarts and is per API process.
+- Over plain http (local use) the cookie cannot be marked Secure. Put a TLS reverse proxy in front for anything beyond your own
+  machine and set `COOKIE_SECURE=true`. Ports are bound to 127.0.0.1 only.
+- Database passwords in `.env` should be letters and digits (no spaces, quotes or `$`). No backups are configured for `pgdata`.
+- Python dependencies are pinned in `constraints.txt` (a build once failed when an unpinned library released a breaking update).
+  To update: change versions in a clean environment, run the tests, regenerate with `pip freeze`. The web app is pinned by
+  `web/package-lock.json`.
+- Database changes go in new files in `db/migrations/` (never edit an applied one). Migrations run on every start.
 
 ## Run without Docker
     pip install -e ".[dev]"
-    pytest
-    python -m fairstudio.cli examples/scn_01.json --seed 1   # triangular by default
+    pytest                                          # database tests are skipped unless TEST_DB_OWNER_URL / TEST_DB_APP_URL are set
+    python -m fairstudio.cli examples/scn_01.json --seed 1
+    cd web && npm install && npm test && npm run dev    # needs the API on port 8000
 
-## Decisions recorded (from your answers)
-- Default distribution is **triangular** (your intent). The workbook actually samples uniformly and ignores "Most Likely"; the engine can still reproduce the workbook with `--dist uniform`.
-- **CTRL-007 is implemented.** Control status is organisation-wide, so it applies to every scenario (the workbook had it Not Implemented in the library and in SCN_02).
-- **CTRL-011 in SCN_04 is Full-disk encryption**, not the Incident Response Plan. It needs its own library entry and researched effectiveness values (the sheet copied the Incident Response Plan's).
-- Justifications were best effort. The agent researches and proposes inputs with citations (`research.py`, `skills/evidence_research`).
+## Decisions recorded
+- Default distribution is **triangular** (your intent). The workbook actually samples uniformly and ignores "Most Likely"; the engine
+  reproduces it with `--dist uniform`.
+- **CTRL-007 is implemented**, and a control's status is organisation-wide.
+- **CTRL-011 in SCN_04 is Full-disk encryption**, not the Incident Response Plan; it needs its own library entry and researched values.
+- Justifications are best effort: the agent researches and proposes inputs with citations.
 
-## Verification against the V2 workbook (full detail in Workbook_Verification_Report.md)
-The per-iteration formulas, control combining (Partial = 0.5) and summary statistics reproduce for all four scenarios (tests).
-Errors found in the workbook, not the engine: "Without Controls" is one random iteration, not an average; dashboard P90/P95 add
-scenario percentiles; SCN_04 proposed-control formulas skip and double-count controls; control names/IDs disagree between
-SCN_04 and the library; SCN_02/SCN_03 justification ranges differ from simulated inputs; SCN_01 runs 1,001 iterations; unseeded RAND().
+## Workbook verification (details in Workbook_Verification_Report.md)
+Formulas, control combining (Partial = 0.5) and summary statistics reproduce for all four scenarios. Errors found in the workbook: the
+"Without Controls" cell is a single random iteration; dashboard P90/P95 add scenario percentiles; SCN_04 proposed-control formulas skip
+and double-count controls; control names differ between SCN_04 and the library; SCN_02/03 justification ranges differ from simulated
+inputs; SCN_01 runs 1,001 iterations; results use unseeded RAND().
 
-## Automatic research (new)
+## Automatic research
 The model finds and reads sources and extracts figures; `research.derive_three_point` does the arithmetic (min/max from reported
-lows/highs, likely = weighted median by reliability x location x recency; confidence from number and locality of publishers).
-The harness rejects any suggestion whose public/regulator/standard source lacks a link and the date it was read, marks fetched
-pages as untrusted, and queues evidence additions and value changes for human approval. No search provider is attached yet
-(`SearchProvider` interface).
-
-## Design rules enforced by the harness (not by the model)
-- A tool runs only if a skill enabled for the user's organisation lists it.
-- AI writes never run directly: they become pending changes a person approves.
-- Every suggestion must have a basis (source type + reference) or it is rejected.
-- Viewers and reviewers cannot make or approve AI changes. Other organisations cannot see your changes.
-- Calculations are done by the engine, never by the model. Every action is audit-logged.
+lows/highs, likely = weighted median by reliability x location x recency; confidence from number and locality of publishers). The
+harness rejects any suggestion whose public/regulator/standard source lacks a link and read date, marks fetched pages as untrusted,
+and queues evidence additions and value changes for human approval.
 
 ## Roadmap
-1. **Foundation (this)**: engine, harness, schema.
-2. Real authentication, organisations/users/roles on the API (the schema and Docker stack exist); Excel import (Control_Library, SCN sheets).
-3. Web app: slice 1 done (wizard + results). Next: saving, dashboard, risk register + reviewer approval, control library + what-if.
-4. Attach a model provider behind `LLMClient`; context/asset insights; evidence library; AI suggestions with basis.
-5. Reports (PDF/Word/PowerPoint), notifications, audit views, tablet/phone layouts.
-
-## Decisions needed
-Stack confirmation (proposed: Python + FastAPI + PostgreSQL + React) · hosting and data residency ·
-which model provider(s) · who may create custom skills · whether rejected scenarios archive or return to draft.
+1. ~~Foundation~~ 2. ~~Sign-in, organisations, roles~~ 3. **Saving scenarios** (stored per organisation), dashboard, risk register and
+reviewer approval, control library 4. Excel import 5. Attach a model and a web search provider; evidence library; AI suggestions
+6. Reports, notifications, audit screen, forgot-password and email invitations, phone and tablet layouts.

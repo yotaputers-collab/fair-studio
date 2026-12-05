@@ -25,3 +25,15 @@ export interface SimulateResponse {
   exceedance_current?: [number, number][];
   sensitivity_current?: Record<FactorKey, number>;
 }
+
+export type Role = 'admin' | 'analyst' | 'reviewer' | 'viewer';
+export interface OrgRef { id: string; name: string; role: Role }
+export interface Me {
+  user: { id: string; email: string; name: string };
+  org: OrgRef | null;
+  orgs: OrgRef[];
+  must_change_password: boolean;
+}
+export interface Member {
+  user_id: string; email: string; name: string; role: Role; is_active: boolean; must_change_password: boolean; created_at: string;
+}

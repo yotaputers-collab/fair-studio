@@ -1,6 +1,14 @@
-# Start:  cp .env.example .env  (edit it)  &&  docker compose up --build
-# Open:   http://127.0.0.1:3000  (user interface)    http://127.0.0.1:8000/docs  (API)
-# Test:   docker compose --profile test run --rm test
+# First time:  cp .env.example .env  (edit it)  &&  docker compose up --build
+#              then create the first organisation and admin (see README):
+#              docker compose run --rm api python -m fairstudio.admin create-org-admin --org "My Organisation" --email you@example.com --name "Your Name"
+# Open:        http://127.0.0.1:3000   (user interface)     http://127.0.0.1:8000/docs   (API)
+# Test:        docker compose --profile test run --rm test
+x-app-db: &app-db            # the application connects as a restricted role; settings come from standard PG* variables
+  DATABASE_URL: "dbname=fairstudio"
+  PGHOST: db
+  PGUSER: fairstudio_app
+  PGPASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env}
+
 services:
   db:
     image: postgres:16-alpine
@@ -12,16 +20,34 @@ services:
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env}
     volumes:
       - pgdata:/var/lib/postgresql/data
-      # run once, on first start of an empty volume, in this order
-      - ./db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
-      - ./db/init/02_roles.sh:/docker-entrypoint-initdb.d/02_roles.sh:ro
+      # runs once, on first start of an empty volume: creates the restricted application role
+      - ./db/init/01_roles.sh:/docker-entrypoint-initdb.d/01_roles.sh:ro
     healthcheck:
       # TCP check on purpose: during first-time init the temporary server listens on the socket only
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U fairstudio_owner -d fairstudio"]
       interval: 5s
       timeout: 3s
       retries: 20
-    # not published to the host: only the api container can reach it
+    # not published to the host: only the other containers can reach it
+
+  migrate:                    # creates and updates the tables on every start; safe to repeat
+    build:
+      context: .
+      target: runtime
+    command: ["python", "-m", "fairstudio.migrate"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: "dbname=fairstudio"
+      PGHOST: db
+      PGUSER: fairstudio_owner
+      PGPASSWORD: ${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
 
   api:
     build:
@@ -31,10 +57,12 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     environment:
-      # the application uses the restricted role, so row-level security always applies
-      DATABASE_URL: postgresql://fairstudio_app:${APP_DB_PASSWORD}@db:5432/fairstudio
-      API_KEY: ${API_KEY:?set API_KEY in .env}
+      <<: *app-db
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      SESSION_HOURS: ${SESSION_HOURS:-12}
     ports:
       - "127.0.0.1:8000:8000"   # local only; put a TLS reverse proxy in front for anything else
     read_only: true
@@ -51,8 +79,6 @@ services:
     depends_on:
       api:
         condition: service_healthy
-    environment:
-      API_KEY: ${API_KEY:?set API_KEY in .env}   # added by the web server to API calls; never sent to the browser
     ports:
       - "127.0.0.1:3000:8080"   # the user interface
     read_only: true
@@ -70,6 +96,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     environment:
       TEST_DB_OWNER_URL: postgresql://fairstudio_owner:${DB_OWNER_PASSWORD}@db:5432/fairstudio
       TEST_DB_APP_URL: postgresql://fairstudio_app:${APP_DB_PASSWORD}@db:5432/fairstudio

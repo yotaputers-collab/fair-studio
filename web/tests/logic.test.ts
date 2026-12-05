@@ -86,7 +86,9 @@ describe('api client', () => {
     expect((await simulate(req, reply(200, { seed: 7 }))).seed).toBe(7);
   });
   it('turns failures into plain messages', async () => {
-    await expect(simulate(req, reply(401, {}))).rejects.toThrow(/not set up correctly/);
+    await expect(simulate(req, reply(401, {}))).rejects.toThrow(/session has ended/);
+    await expect(simulate(req, reply(403, { detail: 'Your role does not allow this' }))).rejects.toThrow(/role does not allow/);
+    await expect(simulate(req, reply(503, {}))).rejects.toThrow(/not ready/);
     await expect(simulate(req, reply(422, { detail: [{ msg: 'bad range' }] }))).rejects.toThrow(/bad range/);
     await expect(simulate(req, reply(500, {}))).rejects.toThrow(/server/);
     await expect(simulate(req, (() => Promise.reject(new Error('x'))) as unknown as typeof fetch)).rejects.toThrow(/Cannot reach/);
