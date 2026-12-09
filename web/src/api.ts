@@ -75,3 +75,19 @@ export const getRun = (id: string, runId: string) => request<SavedRun>('GET', `/
 export const getDashboard = (includeDrafts?: boolean) => request<Dashboard>('GET', `/dashboard${includeDrafts === undefined ? '' : `?include_drafts=${includeDrafts}`}`);
 
 export const getCtx = () => request;
+
+// ---- review workflow -------------------------------------------------------------------------------------------------
+export const submitScenario = (id: string) => request<ScenarioDetail>('POST', `/scenarios/${id}/submit`);
+export const reviewScenario = (id: string, decision: 'approved' | 'changes_requested' | 'rejected', comment = '') =>
+  request<ScenarioDetail>('POST', `/scenarios/${id}/review`, { decision, comment });
+
+// ---- evidence library ------------------------------------------------------------------------------------------------
+export interface EvidenceRow {
+  id: string; title: string; type: string | null; publisher: string | null; year: number | null;
+  url: string | null; reliability: string | null; added_at: string; added_by: string;
+}
+export const listEvidence = () => request<EvidenceRow[]>('GET', '/evidence');
+
+// ---- AI skills -------------------------------------------------------------------------------------------------------
+export interface Skill { name: string; description: string; tools: string[] }
+export const listSkills = () => request<Skill[]>('GET', '/skills');

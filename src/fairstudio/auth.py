@@ -148,3 +148,4 @@ def role_required(*roles: str) -> Callable[..., Ctx]:
 
 require_admin = role_required("admin")
 require_analyst = role_required("admin", "analyst")
+require_reviewer = role_required("admin", "reviewer")

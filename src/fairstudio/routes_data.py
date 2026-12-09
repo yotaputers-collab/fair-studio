@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from . import store
-from .auth import Ctx, get_ctx, require_admin, require_analyst
+from .auth import Ctx, get_ctx, require_admin, require_analyst, require_reviewer
 
 Status = Literal["implemented", "partial", "not_implemented"]
 Dist = Literal["triangular", "uniform", "pert"]
@@ -17,6 +17,7 @@ Frac = Field(ge=0, le=1)
 settings_router = APIRouter(prefix="/orgs/current", tags=["settings"])
 controls_router = APIRouter(prefix="/controls", tags=["controls"])
 scenarios_router = APIRouter(prefix="/scenarios", tags=["scenarios"])
+evidence_router = APIRouter(prefix="/evidence", tags=["evidence"])
 dashboard_router = APIRouter(tags=["dashboard"])
 
 
@@ -176,6 +177,23 @@ def run(scenario_id: str, body: RunIn, ctx: Ctx = Depends(require_analyst)) -> d
     return store.run_scenario(ctx, scenario_id, body.n, body.seed, body.dist, body.appetite)
 
 
+class ReviewIn(BaseModel):
+    decision: Literal["approved", "changes_requested", "rejected"]
+    comment: str = Field(default="", max_length=2000)
+
+
+@scenarios_router.post("/{scenario_id}/submit")
+def submit_for_review(scenario_id: str, ctx: Ctx = Depends(require_analyst)) -> dict:
+    """Send a scenario to a reviewer. Analysts and admins only."""
+    return store.submit_scenario(ctx, scenario_id)
+
+
+@scenarios_router.post("/{scenario_id}/review")
+def review(scenario_id: str, body: ReviewIn, ctx: Ctx = Depends(require_reviewer)) -> dict:
+    """Approve, ask for changes, or reject the current version. Reviewer or admin only, and not your own scenario."""
+    return store.review_scenario(ctx, scenario_id, body.decision, body.comment)
+
+
 @scenarios_router.get("/{scenario_id}/runs")
 def runs(scenario_id: str, ctx: Ctx = Depends(get_ctx)) -> list[dict]:
     return store.list_runs(ctx.conn, ctx.org_id, scenario_id)  # type: ignore[arg-type]
@@ -187,6 +205,13 @@ def one_run(scenario_id: str, run_id: str, ctx: Ctx = Depends(get_ctx)) -> dict:
     if not r:
         raise HTTPException(404, "Run not found")
     return r
+
+
+# ---- evidence library -----------------------------------------------------------------------------------------------
+@evidence_router.get("")
+def list_evidence(ctx: Ctx = Depends(get_ctx)) -> list[dict]:
+    """Every source in this organisation's evidence library, newest first."""
+    return store.list_evidence(ctx.conn, ctx.org_id)  # type: ignore[arg-type]
 
 
 # ---- dashboard -----------------------------------------------------------------------------------------------------

@@ -13,7 +13,14 @@ export interface ResearchResultsProps {
 }
 
 export function ResearchResults({ suggestions, onViewSource, canEdit }: ResearchResultsProps) {
-  if (suggestions.length === 0) return null;
+  if (suggestions.length === 0) {
+    return (
+      <div className="card">
+        <h3>AI basis for suggestions</h3>
+        <p className="mu">No AI suggestions yet. When the AI recommends inputs, the sources behind them appear here.</p>
+      </div>
+    );
+  }
 
   return (
     <div className="card">

@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ApiError, AuthError, getMe, logout, switchOrg } from './api';
+import AgentWorkspace from './AgentWorkspace';
 import ChangePassword from './ChangePassword';
+import EvidenceLibraryPage from './EvidenceLibraryPage';
 import Login from './Login';
 import ControlLibrary from './ControlLibrary';
 import Dashboard from './Dashboard';
 import Members, { ROLE_LABEL } from './Members';
+import RiskRegister from './RiskRegister';
 import Scenarios from './Scenarios';
 import SettingsPage from './SettingsPage';
 import type { Me } from './types';
 
 type State = { status: 'loading' } | { status: 'out' } | { status: 'error'; message: string } | { status: 'in'; me: Me };
-type Page = 'dashboard' | 'scenarios' | 'library' | 'settings' | 'people' | 'password';
-const COMING = ['Context & assets', 'Risk register', 'Evidence library', 'Agent workspace', 'Reports', 'Help & guides'];
+type Page = 'dashboard' | 'scenarios' | 'library' | 'register' | 'evidence' | 'agent' | 'settings' | 'people' | 'password';
+const COMING = ['Context & assets', 'Reports', 'Help & guides'];
 
 export default function App() {
   const [state, setState] = useState<State>({ status: 'loading' });
@@ -62,6 +65,9 @@ export default function App() {
         <button className={`nv${page === 'dashboard' ? ' on' : ''}`} onClick={() => go('dashboard')}>Dashboard</button>
         <button className={`nv${page === 'scenarios' ? ' on' : ''}`} onClick={() => go('scenarios')}>Scenarios</button>
         <button className={`nv${page === 'library' ? ' on' : ''}`} onClick={() => go('library')}>Control library</button>
+        <button className={`nv${page === 'register' ? ' on' : ''}`} onClick={() => go('register')}>Risk register</button>
+        <button className={`nv${page === 'evidence' ? ' on' : ''}`} onClick={() => go('evidence')}>Evidence library</button>
+        <button className={`nv${page === 'agent' ? ' on' : ''}`} onClick={() => go('agent')}>Agent workspace</button>
         <button className={`nv${page === 'settings' ? ' on' : ''}`} onClick={() => go('settings')} disabled={!isAdmin} title={isAdmin ? '' : 'Admins only'}>Settings</button>
         <button className={`nv${page === 'people' ? ' on' : ''}`} onClick={() => go('people')} disabled={!isAdmin} title={isAdmin ? '' : 'Admins only'}>Org &amp; users</button>
         {COMING.map((n) => <div key={n} className="nv" aria-disabled="true" title="Coming soon">{n}</div>)}
@@ -76,6 +82,10 @@ export default function App() {
           onOpen={(id) => { setTarget(id); setPage('scenarios'); }} />}
         {page === 'scenarios' && <Scenarios key={target ?? 'list'} initialOpen={target} canEdit={canEdit} roleLabel={ROLE_LABEL[role]} onSessionEnded={signedOut} goLibrary={() => go('library')} />}
         {page === 'library' && <ControlLibrary canEdit={canEdit} onSessionEnded={signedOut} />}
+        {page === 'register' && <RiskRegister canEdit={canEdit} role={role} onSessionEnded={signedOut}
+          onOpen={(id) => { setTarget(id); setPage('scenarios'); }} />}
+        {page === 'evidence' && <EvidenceLibraryPage onSessionEnded={signedOut} />}
+        {page === 'agent' && <AgentWorkspace canEdit={canEdit} onSessionEnded={signedOut} />}
         {page === 'settings' && isAdmin && <SettingsPage onSessionEnded={signedOut} />}
         {page === 'people' && isAdmin && <Members myUserId={me.user.id} onSessionEnded={signedOut} />}
         {page === 'password' && <ChangePassword forced={false} onDone={() => { go('dashboard'); setNotice(''); }} onCancel={() => go('dashboard')} />}

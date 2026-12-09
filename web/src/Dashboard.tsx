@@ -2,9 +2,6 @@ import { useCallback, useEffect, useState } from 'react';
 import { ApiError, AuthError, getDashboard } from './api';
 import { Card, ExceedanceChart, LevelPill } from './components';
 import { naira, pct } from './format';
-import { ReviewButton } from './ReviewButton';
-import { EvidenceBrowser } from './EvidenceBrowser';
-import { ResearchResults } from './ResearchResults';
 import type { Dashboard as Dash } from './types';
 
 interface Props { canEdit: boolean; onOpen: (id: string) => void; goScenarios: () => void; goLibrary: () => void; onSessionEnded: () => void }
@@ -12,8 +9,6 @@ export default function Dashboard({ canEdit, onOpen, goScenarios, goLibrary, onS
   const [d, setD] = useState<Dash | null>(null);
   const [drafts, setDrafts] = useState<boolean | undefined>(undefined);
   const [error, setError] = useState('');
-  const [showEvidence, setShowEvidence] = useState(false);
-  const [showResearch, setShowResearch] = useState(false);
 
   const load = useCallback(async () => {
     try { setD(await getDashboard(drafts)); setError(''); }
@@ -69,15 +64,6 @@ export default function Dashboard({ canEdit, onOpen, goScenarios, goLibrary, onS
             </table>
           </Card>
           <Card><h3>Chance of losing more than each amount in a year</h3><ExceedanceChart points={p.exceedance} appetite={p.appetite} /></Card>
-        </>
-      )}
-      {p && (
-        <>
-          <ReviewButton scenarioId={d.scenarios[0]?.id || ''} canEdit={canEdit} role={canEdit ? 'analyst' : 'viewer'} onReview={() => { setShowEvidence(false); setShowResearch(false); }} disabled={!canEdit} />
-          <button className="btn" onClick={() => setShowEvidence(true)}>{showEvidence ? 'Hide evidence' : 'Evidence library'}</button>
-          <button className="btn" onClick={() => setShowResearch(true)}>{showResearch ? 'Hide research' : 'AI research'}</button>
-          {showEvidence && <EvidenceBrowser scenarioId={d.scenarios[0]?.id || ''} onEvidenceSelect={() => { setShowEvidence(false); }} canEdit={canEdit} />}
-          {showResearch && <ResearchResults suggestions={[]} onViewSource={() => { setShowResearch(false); }} canEdit={canEdit} />}
         </>
       )}
       <p className="mu small">Calculated live from the saved scenarios: {d.n.toLocaleString()} simulated years each, {d.distribution}. Small differences from a single scenario's own run are normal sampling noise.</p>

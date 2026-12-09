@@ -301,6 +301,57 @@ def run_scenario(ctx: Ctx, sid: str, n: int | None, seed: int | None, dist: str 
             "scenario": {"id": sid, "code": d["code"], "name": d["name"], "version": d["version"]}}
 
 
+def submit_scenario(ctx: Ctx, sid: str) -> dict:
+    """An analyst sends a scenario to a reviewer. The version is frozen for the reviewer to see."""
+    cur = ctx.conn.execute("SELECT status, archived_at FROM scenarios WHERE id = %s AND org_id = %s FOR UPDATE",
+                           (as_uuid(sid), ctx.org_id)).fetchone()
+    if not cur:
+        raise HTTPException(404, "Scenario not found")
+    if cur["archived_at"]:
+        raise HTTPException(409, "An archived scenario cannot be sent for review.")
+    if cur["status"] == "in_review":
+        raise HTTPException(409, "This scenario is already waiting for review.")
+    ctx.conn.execute("UPDATE scenarios SET status = 'in_review', updated_at = now() WHERE id = %s", (sid,))
+    audit(ctx, "scenario_submitted", {"scenario_id": sid})
+    return detail(ctx.conn, ctx.org_id, sid)  # type: ignore[arg-type,return-value]
+
+
+def review_scenario(ctx: Ctx, sid: str, decision: str, comment: str) -> dict:
+    """A reviewer approves, asks for changes, or rejects the scenario's current version."""
+    cur = ctx.conn.execute("SELECT created_by, status, archived_at, current_version FROM scenarios WHERE id = %s AND org_id = %s FOR UPDATE",
+                           (as_uuid(sid), ctx.org_id)).fetchone()
+    if not cur:
+        raise HTTPException(404, "Scenario not found")
+    if cur["archived_at"]:
+        raise HTTPException(409, "An archived scenario cannot be reviewed.")
+    if cur["status"] == "draft":
+        raise HTTPException(409, "Send the scenario for review before you decide on it.")
+    if cur["created_by"] and str(cur["created_by"]) == ctx.user_id:
+        raise HTTPException(409, "You cannot review a scenario that you created.")
+    st = get_settings(ctx.conn, ctx.org_id)  # type: ignore[arg-type]
+    ctx.conn.execute(
+        """INSERT INTO reviews (org_id, scenario_id, version, submitted_by, reviewer_id, decision, comment, decided_at, valid_until)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, now(), CASE WHEN %s = 'approved'
+                   THEN (now() + (%s || ' months')::interval)::date ELSE NULL END)""",
+        (ctx.org_id, sid, cur["current_version"], cur["created_by"], ctx.user_id, decision, comment,
+         decision, int(st["approval_valid_months"])))
+    ctx.conn.execute("UPDATE scenarios SET status = %s, updated_at = now() WHERE id = %s", (decision, sid))
+    audit(ctx, "scenario_reviewed", {"scenario_id": sid, "decision": decision, "version": cur["current_version"],
+                                     "comment": comment})
+    return detail(ctx.conn, ctx.org_id, sid)  # type: ignore[arg-type,return-value]
+
+
+# ---- evidence library -----------------------------------------------------------------------------------------------
+def list_evidence(conn: psycopg.Connection, org_id: str) -> list[dict]:
+    rows = conn.execute(
+        """SELECT e.id, e.title, e.type, e.publisher, e.year, e.url, e.reliability, e.added_at, u.name AS added_by_name
+           FROM evidence e LEFT JOIN users u ON u.id = e.added_by WHERE e.org_id = %s ORDER BY e.added_at DESC""",
+        (org_id,)).fetchall()
+    return [{"id": str(r["id"]), "title": r["title"], "type": r["type"], "publisher": r["publisher"], "year": r["year"],
+             "url": r["url"], "reliability": r["reliability"], "added_at": r["added_at"].isoformat(),
+             "added_by": r["added_by_name"] or ""} for r in rows]
+
+
 def list_runs(conn: psycopg.Connection, org_id: str, sid: str) -> list[dict]:
     rows = conn.execute(
         """SELECT sm.id, sm.version, sm.n, sm.seed, sm.distribution, sm.created_at, u.name AS who, u.email,

@@ -14,7 +14,7 @@ from .agent.skills import load_skills
 from . import simcore
 from .auth import Ctx, get_ctx, require_analyst
 from .routes import auth_router, orgs_router
-from .routes_data import controls_router, dashboard_router, scenarios_router, settings_router
+from .routes_data import controls_router, dashboard_router, evidence_router, scenarios_router, settings_router
 from .engine import ENGINE_VERSION
 
 app = FastAPI(title="FAIR Studio API", version=ENGINE_VERSION)
@@ -36,6 +36,7 @@ app.include_router(orgs_router)
 app.include_router(settings_router)
 app.include_router(controls_router)
 app.include_router(scenarios_router)
+app.include_router(evidence_router)
 app.include_router(dashboard_router)
 
 
