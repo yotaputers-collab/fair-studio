@@ -16,7 +16,8 @@ export function EvidenceBrowser({ scenarioId, onEvidenceSelect, canEdit }: Evide
     if (!scenarioId) return;
     try {
       // Fetch evidence linked to this scenario via API
-      const rows = await request('/api/evidence?scenarioId=' + scenarioId + '&orgId=' + (await request('/api/org/me')).org.id, {});
+      const result: any = await request('/api/evidence?scenarioId=' + scenarioId + '&orgId=' + (await request('/api/org/me')).org.id, {});
+      const rows = result.data || result;
       setEvidence(rows.map((r: any) => ({
         id: r.evidence_id,
         title: r.title || 'Untitled evidence',
