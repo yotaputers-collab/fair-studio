@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import { post } from './api';
+import { request } from './api';
 
 export interface ReviewButtonProps {
   scenarioId: string | null;
@@ -13,13 +13,13 @@ export function ReviewButton({ scenarioId, canEdit, role, onReview, disabled = f
   const submitReview = useCallback(() => {
     if (!scenarioId) return;
     if (role === 'analyst') {
-      post(`/scenarios/${scenarioId}/review`, { decision: 'request_changes' });
+      request('POST', `/scenarios/${scenarioId}/review`, { decision: 'request_changes' });
       onReview('request_changes');
     } else if (role === 'reviewer') {
       // Reviewer decides: ask what decision, or show modal
       const decision = window.prompt('Approve, request changes, or reject?');
       if (decision && /^approved|changes_requested|rejected$/i.test(decision)) {
-        post(`/scenarios/${scenarioId}/review`, { decision: decision as 'approved' | 'changes_requested' | 'rejected' });
+        request('POST', `/scenarios/${scenarioId}/review`, { decision: decision as 'approved' | 'changes_requested' | 'rejected' });
         onReview(decision as 'approved' | 'changes_requested' | 'rejected');
       }
     }

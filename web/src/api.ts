@@ -73,3 +73,5 @@ export const listRuns = (id: string) => request<RunRow[]>('GET', `/scenarios/${i
 export const getRun = (id: string, runId: string) => request<SavedRun>('GET', `/scenarios/${id}/runs/${runId}`);
 
 export const getDashboard = (includeDrafts?: boolean) => request<Dashboard>('GET', `/dashboard${includeDrafts === undefined ? '' : `?include_drafts=${includeDrafts}`}`);
+
+export const getCtx = () => request;
