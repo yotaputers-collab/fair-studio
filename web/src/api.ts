@@ -36,6 +36,8 @@ export async function request<T>(method: string, path: string, body?: unknown, o
   if (res.status === 422 && Array.isArray(detail)) throw new ApiError(`Some inputs were not accepted: ${describe(detail)}`);
   if ([400, 401, 403, 409, 422, 429].includes(res.status)) throw new ApiError(describe(detail));
   if (res.status === 503) throw new ApiError('The service is not ready (database or settings). Ask your administrator to check it.');
+  // A server error that names its cause (for example the model provider's reply) is shown as it is.
+  if (res.status >= 500 && typeof detail === 'string' && detail.trim()) throw new ApiError(detail);
   throw new ApiError(`Something went wrong on the server (${res.status}). Please try again.`);
 }
 
@@ -100,6 +102,32 @@ export interface AiSettingsInput {
 }
 export const getAiSettings = () => request<AiStatus>('GET', '/ai/settings');
 export const putAiSettings = (s: AiSettingsInput) => request<AiStatus>('PUT', '/ai/settings', s);
+
+// ---- AI suggestions --------------------------------------------------------------------------------------------------
+export interface AiBasis {
+  source_type: string; reference: string; note: string; url: string; retrieved_at: string;
+}
+export interface AiSuggestion {
+  kind: string; target: string; value: unknown; confidence: string; basis: AiBasis[]; gaps: string[];
+}
+export interface AiChange {
+  id: number; tool: string; status: 'pending' | 'approved' | 'rejected';
+  args: Record<string, unknown>; reason: string; scenario_code: string;
+  result: Record<string, unknown> | null; proposed_by: string; created_at: string;
+  decided_by: string | null; decided_at: string | null;
+}
+export interface AiSuggestResult {
+  messages: string[]; suggestions: AiSuggestion[]; rejected: { target: string; reason: string }[];
+  pending: AiChange[]; denied: { tool: string; reason: string }[]; search_ready: boolean;
+}
+export const suggestInputs = (scenarioId: string) =>
+  request<AiSuggestResult>('POST', '/ai/suggest', { scenario_id: scenarioId });
+
+// ---- AI proposals -----------------------------------------------------------------------------------------------------
+export const listAiChanges = (status?: 'pending' | 'approved' | 'rejected') =>
+  request<AiChange[]>('GET', `/ai/changes${status ? `?status=${status}` : ''}`);
+export const approveAiChange = (id: number) => request<AiChange>('POST', `/ai/changes/${id}/approve`);
+export const rejectAiChange = (id: number) => request<AiChange>('POST', `/ai/changes/${id}/reject`);
 
 // ---- AI skills -------------------------------------------------------------------------------------------------------
 export interface Skill { name: string; description: string; tools: string[] }

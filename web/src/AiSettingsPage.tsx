@@ -87,7 +87,6 @@ export default function AiSettingsPage({ onSessionEnded }: Props) {
           Values saved on this page are kept in <code>{status.settings_file}</code> and they replace the values in <code>.env</code>.
           Keys are never sent back to the browser. {status.saved_on_page ? 'This page has saved values.' : 'No values are saved from this page yet.'}
         </p>
-        {status.model.provider && !status.model.ready && <p className="mu small">A client for the model is not written yet. The AI pages stay empty until it is.</p>}
       </Card>}
 
       {error && <div role="alert" className="err block">{error}</div>}

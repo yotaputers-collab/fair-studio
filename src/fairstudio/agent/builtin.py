@@ -12,15 +12,18 @@ def _simulate(actor: Actor, scenario: dict, n: int = 5000, seed: int | None = No
     return {case: r.summary() for case, r in simulate(s, n, seed, dist).items()}
 
 
-def default_registry(apply_input_change=lambda actor, **kw: kw) -> ToolRegistry:
+def default_registry(apply_input_change=lambda actor, **kw: kw, *, include_writes: bool = True) -> ToolRegistry:
+    """Read tools, plus the write tools unless include_writes is False (a run with no approval step)."""
     reg = ToolRegistry()
     reg.register(Tool("fair.simulate", _simulate, writes=False, description="Run the FAIR simulation"))
-    reg.register(Tool("fair.propose_value", apply_input_change, writes=True,
-                      description="Set a scenario input after approval"))
+    if include_writes:
+        reg.register(Tool("fair.propose_value", apply_input_change, writes=True,
+                          description="Set a scenario input after approval"))
     return reg
 
 
-def research_registry(provider, apply_evidence_add=lambda actor, **kw: kw, reg: ToolRegistry | None = None) -> ToolRegistry:
+def research_registry(provider, apply_evidence_add=lambda actor, **kw: kw, reg: ToolRegistry | None = None,
+                      *, include_writes: bool = True) -> ToolRegistry:
     """Research tools. Search and fetch results are untrusted web content; adding evidence needs approval."""
     from datetime import date
     from ..research import DataPoint, derive_three_point
@@ -36,5 +39,7 @@ def research_registry(provider, apply_evidence_add=lambda actor, **kw: kw, reg: 
     reg.register(Tool("research.fetch", lambda actor, url: provider.fetch(url), untrusted_output=True,
                       description="Read a web page"))
     reg.register(Tool("research.derive_estimate", derive, description="Derive a three-point range from data points"))
-    reg.register(Tool("evidence.propose_add", apply_evidence_add, writes=True, description="Add a source to the evidence library"))
+    if include_writes:
+        reg.register(Tool("evidence.propose_add", apply_evidence_add, writes=True,
+                          description="Add a source to the evidence library"))
     return reg

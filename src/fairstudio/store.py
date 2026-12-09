@@ -205,18 +205,19 @@ def _check_links(ctx: Ctx, links: list[dict], current: dict | None) -> None:
             raise HTTPException(422, "An archived control cannot be added to a scenario")
 
 
-def _write_version(ctx: Ctx, sid: str, version: int, p: dict) -> None:
+def _write_version(ctx: Ctx, sid: str, version: int, p: dict, origin: str = "analyst", confidence: str | None = None) -> None:
     for k in FACTORS:
         lo, mid, hi = p[k]
-        ctx.conn.execute("""INSERT INTO scenario_inputs (org_id, scenario_id, version, factor, min_v, likely_v, max_v, origin)
-                            VALUES (%s, %s, %s, %s, %s, %s, %s, 'analyst')""", (ctx.org_id, sid, version, k, lo, mid, hi))
+        ctx.conn.execute("""INSERT INTO scenario_inputs (org_id, scenario_id, version, factor, min_v, likely_v, max_v, origin, confidence)
+                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""", (ctx.org_id, sid, version, k, lo, mid, hi, origin, confidence))
     for l in p["controls"]:
         ctx.conn.execute("""INSERT INTO scenario_controls (org_id, scenario_id, version, control_id, tef_red, vuln_red, lm_red, note)
                             VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
                          (ctx.org_id, sid, version, as_uuid(l["control_id"]), l["tef_red"], l["vuln_red"], l["lm_red"], l["note"]))
 
 
-def save_scenario(ctx: Ctx, p: dict, sid: str | None) -> dict:
+def save_scenario(ctx: Ctx, p: dict, sid: str | None, origin: str = "analyst", confidence: str | None = None) -> dict:
+    """Save a scenario. origin says where the inputs came from: analyst, or ai_accepted after a person approved."""
     _validate(p)
     if sid is None:
         _check_links(ctx, p["controls"], None)
@@ -228,7 +229,7 @@ def save_scenario(ctx: Ctx, p: dict, sid: str | None) -> dict:
         except psycopg.errors.UniqueViolation:
             raise HTTPException(409, f"A scenario with code {code} already exists")
         sid = str(row["id"])
-        _write_version(ctx, sid, 1, p)
+        _write_version(ctx, sid, 1, p, origin, confidence)
         audit(ctx, "scenario_created", {"scenario_id": sid, "code": code})
         return detail(ctx.conn, ctx.org_id, sid)  # type: ignore[arg-type,return-value]
 
@@ -244,7 +245,7 @@ def save_scenario(ctx: Ctx, p: dict, sid: str | None) -> dict:
     changed = _norm(existing) != _norm(p)  # type: ignore[arg-type]
     version = cur["current_version"] + (1 if changed else 0)
     if changed:
-        _write_version(ctx, sid, version, p)
+        _write_version(ctx, sid, version, p, origin, confidence)
     ctx.conn.execute("UPDATE scenarios SET name = %s, description = %s, current_version = %s, updated_at = now() WHERE id = %s",
                      (p["name"], p["description"], version, sid))
     audit(ctx, "scenario_updated", {"scenario_id": sid, "code": existing["code"], "version": version, "new_version": changed})  # type: ignore[index]
@@ -406,3 +407,149 @@ def dashboard(conn: psycopg.Connection, org_id: str, include_drafts: bool | None
                      "prob_exceed_appetite": tot.prob_exceed(ap), "exceedance": tot.exceedance_curve(40),
                      "sum_of_p90": sum(x["p90"] for x in per)}
     return {"settings": st, "include_drafts": inc, "excluded": int(excluded), "n": n, "distribution": dist, "scenarios": per, "portfolio": portfolio}
+
+
+# ---- AI-proposed changes -------------------------------------------------------------------------------------------
+# The AI never writes data. It proposes a change here; a person with the analyst or admin role approves or rejects it.
+CHANGE_TOOLS = ("fair.propose_value", "evidence.propose_add")
+EVIDENCE_TYPES = ("public_report", "regulator", "standard", "your_data", "expert_estimate")
+RELIABILITY = ("high", "medium", "low")
+
+
+def _reason_of(args: dict) -> str:
+    return str(args.get("reason", "")).strip()[:500]
+
+
+def _change_dict(r: dict, codes: dict[str, str]) -> dict:
+    args = r["args"] if isinstance(r["args"], dict) else {}
+    sid = str(args.get("scenario_id", ""))
+    return {"id": r["id"], "tool": r["tool"], "status": r["status"], "args": args, "reason": r["reason"] or "",
+            "scenario_code": codes.get(sid, ""), "result": r["result"],
+            "proposed_by": r["proposed_by_name"] or r["proposed_by_email"] or "",
+            "created_at": r["created_at"].isoformat(),
+            "decided_by": (r["decided_by_name"] or r["decided_by_email"] or None) if r["decided_at"] else None,
+            "decided_at": r["decided_at"].isoformat() if r["decided_at"] else None}
+
+
+def list_ai_changes(conn: psycopg.Connection, org_id: str, status: str | None = None, ids: list[int] | None = None) -> list[dict]:
+    rows = conn.execute(
+        """SELECT c.id, c.tool, c.args, c.status, c.reason, c.result, c.created_at, c.decided_at,
+                  p.name AS proposed_by_name, p.email AS proposed_by_email, d.name AS decided_by_name, d.email AS decided_by_email
+           FROM ai_changes c LEFT JOIN users p ON p.id = c.proposed_by LEFT JOIN users d ON d.id = c.decided_by
+           WHERE c.org_id = %s AND (%s::text IS NULL OR c.status = %s) AND (%s::bigint[] IS NULL OR c.id = ANY(%s::bigint[]))
+           ORDER BY c.created_at DESC, c.id DESC LIMIT 200""",
+        (org_id, status, status, ids, ids)).fetchall()
+    wanted = set()
+    for r in rows:
+        args = r["args"] if isinstance(r["args"], dict) else {}
+        try:
+            wanted.add(as_uuid(str(args.get("scenario_id", ""))))
+        except HTTPException:
+            pass  # a proposal that names no real scenario still shows, with an empty code
+    codes = {str(x["id"]): x["code"] for x in conn.execute(
+        "SELECT id, code FROM scenarios WHERE org_id = %s AND id = ANY(%s::uuid[])", (org_id, list(wanted))).fetchall()} if wanted else {}
+    return [_change_dict(r, codes) for r in rows]
+
+
+def propose_changes(ctx: Ctx, items: list[dict]) -> list[dict]:
+    """Keep the changes the AI proposed. Nothing is applied here: each one waits for a person."""
+    if not items:
+        return []
+    ids: list[int] = []
+    for it in items:
+        tool = str(it.get("tool", ""))
+        if tool not in CHANGE_TOOLS:
+            continue  # an unknown tool is never stored
+        args = it.get("args") if isinstance(it.get("args"), dict) else {}
+        row = ctx.conn.execute("INSERT INTO ai_changes (org_id, tool, args, proposed_by, reason) VALUES (%s, %s, %s, %s, %s) RETURNING id",
+                               (ctx.org_id, tool, Jsonb(args), ctx.user_id, _reason_of(args))).fetchone()
+        ids.append(row["id"])
+    if ids:
+        audit(ctx, "ai_changes_proposed", {"ids": ids, "count": len(ids)})
+    return list_ai_changes(ctx.conn, ctx.org_id, None, ids) if ids else []
+
+
+def _numbers3(value: Any) -> list[float]:
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise HTTPException(422, "The proposed value needs three numbers: min, likely, max.")
+    try:
+        return [float(x) for x in value]
+    except (TypeError, ValueError):
+        raise HTTPException(422, "The proposed value needs three numbers: min, likely, max.")
+
+
+def _apply_input_change(ctx: Ctx, args: dict) -> dict:
+    factor = str(args.get("factor", "")).strip().lower()
+    if factor not in FACTORS:
+        raise HTTPException(422, "The proposal does not name an input. Use tef, vuln, primary or secondary.")
+    value = _numbers3(args.get("value"))
+    sid = str(args.get("scenario_id", ""))
+    d = detail(ctx.conn, ctx.org_id, sid)  # type: ignore[arg-type]
+    if not d:
+        raise HTTPException(422, "The scenario in this proposal no longer exists.")
+    if d["archived"]:
+        raise HTTPException(409, "An archived scenario cannot be changed. Restore it first.")
+    confidence = str(args.get("confidence", "")).strip().lower() or None
+    payload = {"name": d["name"], "description": d["description"], "version": d["current_version"],
+               **{k: d[k] for k in FACTORS},
+               "controls": [{k: c[k] for k in ("control_id", "tef_red", "vuln_red", "lm_red", "note")} for c in d["controls"]]}
+    payload[factor] = value
+    new = save_scenario(ctx, payload, sid, origin="ai_accepted",
+                       confidence=confidence if confidence in ("high", "medium", "low") else None)
+    return {"scenario_id": sid, "code": new["code"], "version": new["version"], "factor": factor, "value": value}
+
+
+def _apply_evidence_add(ctx: Ctx, args: dict) -> dict:
+    title = str(args.get("title", "")).strip()[:300]
+    if not title:
+        raise HTTPException(422, "The proposed source needs a title.")
+    source_type = str(args.get("source_type", "")).strip() or None
+    if source_type and source_type not in EVIDENCE_TYPES:
+        raise HTTPException(422, "The source type must be one of " + ", ".join(EVIDENCE_TYPES) + ".")
+    reliability = str(args.get("reliability", "")).strip().lower() or None
+    if reliability and reliability not in RELIABILITY:
+        reliability = None
+    url = str(args.get("url", "")).strip()[:2000] or None
+    if url and not url.startswith(("http://", "https://")):
+        raise HTTPException(422, "The link must start with http or https.")
+    year: int | None = None
+    try:
+        if args.get("year") not in (None, ""):
+            year = int(args["year"])
+    except (TypeError, ValueError):
+        year = None
+    if year is not None and not 1900 <= year <= 2100:
+        year = None
+    row = ctx.conn.execute(
+        """INSERT INTO evidence (org_id, title, type, publisher, year, url, reliability, added_by)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+        (ctx.org_id, title, source_type, str(args.get("publisher", "")).strip()[:200] or None, year, url, reliability,
+         ctx.user_id)).fetchone()
+    return {"evidence_id": str(row["id"]), "title": title, "url": url}
+
+
+def decide_ai_change(ctx: Ctx, change_id: int, approve: bool) -> dict:
+    """A person approves or rejects one proposal. An approved change is applied here, once."""
+    row = ctx.conn.execute("SELECT id, tool, args, status FROM ai_changes WHERE id = %s AND org_id = %s FOR UPDATE",
+                           (change_id, ctx.org_id)).fetchone()
+    if not row:
+        raise HTTPException(404, "Proposal not found")
+    if row["status"] != "pending":
+        raise HTTPException(409, f"This proposal was already {row['status']}.")
+    args = row["args"] if isinstance(row["args"], dict) else {}
+    result = None
+    if approve:
+        if row["tool"] == "fair.propose_value":
+            result = _apply_input_change(ctx, args)
+        elif row["tool"] == "evidence.propose_add":
+            result = _apply_evidence_add(ctx, args)
+        else:
+            raise HTTPException(422, "This proposal uses a tool this app cannot apply. Reject it.")
+    ctx.conn.execute("""UPDATE ai_changes SET status = %s, decided_by = %s, decided_at = now(), result = %s
+                        WHERE id = %s AND org_id = %s""",
+                     ("approved" if approve else "rejected", ctx.user_id,
+                      Jsonb(result) if result is not None else None, change_id, ctx.org_id))
+    audit(ctx, "ai_change_approved" if approve else "ai_change_rejected",
+          {"change_id": change_id, "tool": row["tool"], "result": result})
+    out = list_ai_changes(ctx.conn, ctx.org_id, None, [change_id])
+    return out[0] if out else {"id": change_id}

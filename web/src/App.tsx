@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ApiError, AuthError, getMe, logout, switchOrg } from './api';
 import AgentWorkspace from './AgentWorkspace';
+import AiProposalsPage from './AiProposalsPage';
 import AiSettingsPage from './AiSettingsPage';
 import ChangePassword from './ChangePassword';
 import EvidenceLibraryPage from './EvidenceLibraryPage';
@@ -14,7 +15,7 @@ import SettingsPage from './SettingsPage';
 import type { Me } from './types';
 
 type State = { status: 'loading' } | { status: 'out' } | { status: 'error'; message: string } | { status: 'in'; me: Me };
-type Page = 'dashboard' | 'scenarios' | 'library' | 'register' | 'evidence' | 'agent' | 'settings' | 'ai' | 'people' | 'password';
+type Page = 'dashboard' | 'scenarios' | 'library' | 'register' | 'evidence' | 'agent' | 'proposals' | 'settings' | 'ai' | 'people' | 'password';
 const COMING = ['Context & assets', 'Reports', 'Help & guides'];
 
 export default function App() {
@@ -69,6 +70,8 @@ export default function App() {
         <button className={`nv${page === 'register' ? ' on' : ''}`} onClick={() => go('register')}>Risk register</button>
         <button className={`nv${page === 'evidence' ? ' on' : ''}`} onClick={() => go('evidence')}>Evidence library</button>
         <button className={`nv${page === 'agent' ? ' on' : ''}`} onClick={() => go('agent')}>Agent workspace</button>
+        <button className={`nv${page === 'proposals' ? ' on' : ''}`} onClick={() => go('proposals')} disabled={!canEdit}
+          title={canEdit ? '' : 'Analysts and admins only'}>AI proposals</button>
         <button className={`nv${page === 'settings' ? ' on' : ''}`} onClick={() => go('settings')} disabled={!isAdmin} title={isAdmin ? '' : 'Admins only'}>Settings</button>
         <button className={`nv${page === 'ai' ? ' on' : ''}`} onClick={() => go('ai')} disabled={!isAdmin} title={isAdmin ? '' : 'Admins only'}>AI settings</button>
         <button className={`nv${page === 'people' ? ' on' : ''}`} onClick={() => go('people')} disabled={!isAdmin} title={isAdmin ? '' : 'Admins only'}>Org &amp; users</button>
@@ -87,7 +90,8 @@ export default function App() {
         {page === 'register' && <RiskRegister canEdit={canEdit} role={role} onSessionEnded={signedOut}
           onOpen={(id) => { setTarget(id); setPage('scenarios'); }} />}
         {page === 'evidence' && <EvidenceLibraryPage onSessionEnded={signedOut} />}
-        {page === 'agent' && <AgentWorkspace canEdit={canEdit} onSessionEnded={signedOut} />}
+        {page === 'agent' && <AgentWorkspace canEdit={canEdit} onSessionEnded={signedOut} goProposals={() => go('proposals')} />}
+        {page === 'proposals' && canEdit && <AiProposalsPage canEdit={canEdit} onSessionEnded={signedOut} />}
         {page === 'settings' && isAdmin && <SettingsPage onSessionEnded={signedOut} />}
         {page === 'ai' && isAdmin && <AiSettingsPage onSessionEnded={signedOut} />}
         {page === 'people' && isAdmin && <Members myUserId={me.user.id} onSessionEnded={signedOut} />}

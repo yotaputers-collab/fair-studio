@@ -180,14 +180,18 @@ def build_search_provider(env: dict | None = None):
     raise ProviderNotConfigured(f"SEARCH_PROVIDER '{name}' is not supported yet: use tavily")
 
 
-def build_model():
-    """The configured model client. Not written yet, so this always gives a clear error."""
+def build_model(**options):
+    """The configured model client. Raises ProviderNotConfigured when a needed setting is missing.
+    Options go to HttpLLM: timeout (seconds per call) and deadline (a time.monotonic() value)."""
+    from .agent.llm import HttpLLM
+
     s = ModelSettings.from_env()
     if not s.ready:
         raise ProviderNotConfigured("the AI model is not set up: set " + ", ".join(s.missing()) + " on the AI settings page or in .env")
-    raise ProviderNotConfigured(
-        f"model provider '{s.provider}' is set in .env, but no client for it is written yet"
-    )
+    try:
+        return HttpLLM(s.provider, s.model, s.base_url, s.api_key, **options)
+    except ValueError as e:
+        raise ProviderNotConfigured(str(e)) from None
 
 
 def ai_status(env: dict | None = None) -> dict:

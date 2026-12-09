@@ -5,14 +5,17 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from .agent.builtin import default_registry, research_registry
+from .agent.harness import Actor, Harness
 from .agent.skills import load_skills
-from . import providers, simcore
+from . import providers, simcore, store
 from .auth import Ctx, get_ctx, require_admin, require_analyst
 from .routes import auth_router, orgs_router
 from .routes_data import controls_router, dashboard_router, evidence_router, scenarios_router, settings_router
@@ -136,6 +139,105 @@ def put_ai_settings(body: AiSettingsIn, ctx: Ctx = Depends(require_admin)) -> di
     except OSError:
         raise HTTPException(500, "cannot write the settings file; ask the administrator to check the folder permissions")
     return providers.ai_status()
+
+
+class SuggestIn(BaseModel):
+    scenario_id: str = Field(min_length=1, max_length=64)
+
+
+# A suggestion run must end well before the 120 s web proxy timeout, so the page gets a real error, not a cut-off.
+SUGGEST_BUDGET_SECONDS = 90
+SUGGEST_CALL_SECONDS = 40
+SUGGEST_MAX_STEPS = 3
+
+
+def _scenario_prompt(d: dict) -> str:
+    """The message the agent reads: the scenario as it is now, and what to do with it."""
+    def triple(key: str) -> str:
+        v = d.get(key)
+        return " / ".join(f"{x:g}" for x in v) if isinstance(v, list) and len(v) == 3 else "not set"
+
+    controls = d.get("controls") or []
+    lines = [f"Scenario {d.get('code', '')}: {d.get('name', '')}".strip(),
+             f"Description: {d.get('description') or 'none'}".strip(),
+             "Current inputs as min / likely / max:",
+             f"  event frequency (tef): {triple('tef')}",
+             f"  vulnerability (vuln): {triple('vuln')}",
+             f"  primary loss: {triple('primary')}",
+             f"  secondary loss: {triple('secondary')}",
+             "Controls: " + (", ".join(f"{c.get('code', '')} {c.get('name', '')}" for c in controls) or "none"),
+             "",
+             "Task: suggest better ranges for these four inputs. Give a basis for each one, or say what data is missing. "
+             "Use tools to look for evidence before you suggest a value. Finish with a say action that explains your answer "
+             "in plain words.",
+             "",
+             "Two tools make a formal proposal. A person must approve each one, so you never change data yourself.",
+             "fair.propose_value args: {\"scenario_id\": \"" + str(d.get("id", "")) + "\", "
+             "\"factor\": \"tef|vuln|primary|secondary\", \"value\": [min, likely, max], "
+             "\"confidence\": \"high|medium|low\", \"reason\": \"<one line>\"}",
+             "evidence.propose_add args: {\"title\": \"<title>\", \"url\": \"https://...\", \"publisher\": \"<publisher>\", "
+             "\"year\": 2025, \"source_type\": \"public_report|regulator|standard|your_data|expert_estimate\", "
+             "\"reliability\": \"high|medium|low\", \"reason\": \"<one line>\"}"]
+    return "\n".join(lines)
+
+
+@app.post("/ai/suggest")
+def ai_suggest(body: SuggestIn, ctx: Ctx = Depends(require_analyst)) -> dict:
+    """Run the agent on one scenario and return its suggestions, with the basis for each one."""
+    d = store.detail(ctx.conn, ctx.org_id, body.scenario_id)  # type: ignore[arg-type]
+    if not d:
+        raise HTTPException(404, "Scenario not found")
+    try:
+        client = providers.build_model(timeout=SUGGEST_CALL_SECONDS,
+                                       deadline=time.monotonic() + SUGGEST_BUDGET_SECONDS)
+    except providers.ProviderNotConfigured as e:
+        raise HTTPException(400, str(e))
+    found = load_skills(os.environ.get("SKILLS_DIR", "skills"))
+    # Write tools are enabled: the harness never applies them, it queues a proposal that a person decides on.
+    tools = default_registry()
+    search_ready = True
+    try:
+        tools = research_registry(providers.build_search_provider(), reg=tools)
+    except providers.ProviderNotConfigured:
+        search_ready = False  # suggestions still work; they just cannot cite web sources
+    harness = Harness(found, tools, client, {str(ctx.org_id): set(found)}, max_steps=SUGGEST_MAX_STEPS)
+    try:
+        out = harness.run(Actor(ctx.user_id, str(ctx.org_id), ctx.role or "viewer"), _scenario_prompt(d))
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
+    proposals = store.propose_changes(ctx, [{"tool": c.tool, "args": c.args} for c in out.pending])
+    return {
+        "messages": out.messages,
+        "suggestions": [{"kind": s.kind, "target": s.target, "value": s.value, "confidence": s.confidence,
+                         "basis": [{"source_type": b.source_type, "reference": b.reference, "note": b.note,
+                                    "url": b.url, "retrieved_at": b.retrieved_at} for b in s.basis],
+                         "gaps": s.gaps} for s in out.suggestions],
+        "rejected": [{"target": s.target, "reason": reason} for s, reason in out.rejected],
+        "pending": proposals,
+        "denied": [{"tool": tool, "reason": reason} for tool, reason in out.denied],
+        "search_ready": search_ready,
+    }
+
+
+# ---- AI proposals: a person approves or rejects each change the AI proposed -------------------------------------------------
+@app.get("/ai/changes")
+def list_ai_changes(status: str | None = None, ctx: Ctx = Depends(get_ctx)) -> list[dict]:
+    """Every AI proposal for this organisation, newest first. status= may be pending, approved or rejected."""
+    if status not in (None, "pending", "approved", "rejected"):
+        raise HTTPException(422, "status must be pending, approved or rejected")
+    return store.list_ai_changes(ctx.conn, ctx.org_id, status)  # type: ignore[arg-type]
+
+
+@app.post("/ai/changes/{change_id}/approve")
+def approve_ai_change(change_id: int, ctx: Ctx = Depends(require_analyst)) -> dict:
+    """Apply one proposal. Analysts and admins only. A rejected or approved proposal cannot be decided again."""
+    return store.decide_ai_change(ctx, change_id, True)
+
+
+@app.post("/ai/changes/{change_id}/reject")
+def reject_ai_change(change_id: int, ctx: Ctx = Depends(require_analyst)) -> dict:
+    """Throw one proposal away. Nothing is changed."""
+    return store.decide_ai_change(ctx, change_id, False)
 
 
 @app.get("/skills")
