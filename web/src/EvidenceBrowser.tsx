@@ -1,40 +1,23 @@
-import { useCallback, useState, useEffect } from 'react';
-import { request } from './api';
+import { useState } from 'react';
+
+export interface EvidenceItem {
+  id: string;
+  title: string;
+  source: string;
+  confidence: string;
+}
 
 export interface EvidenceBrowserProps {
   scenarioId: string | null;
   onEvidenceSelect: (evidenceId: string) => void;
   canEdit: boolean;
+  /** Sources already attached to the scenario. Passed by the parent until a load endpoint exists. */
+  evidence?: EvidenceItem[];
 }
 
-export function EvidenceBrowser({ scenarioId, onEvidenceSelect, canEdit }: EvidenceBrowserProps) {
-  const [evidence, setEvidence] = useState<Array<{ id: string; title: string; source: string; confidence: string }>>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+export function EvidenceBrowser({ onEvidenceSelect, canEdit, evidence = [] }: EvidenceBrowserProps) {
+  const [selected, setSelected] = useState<string | null>(null);
 
-  useCallback(async () => {
-    if (!scenarioId) return;
-    try {
-      // Fetch evidence linked to this scenario via API
-      const result: any = await request('/api/evidence?scenarioId=' + scenarioId + '&orgId=' + (await request('/api/org/me')).org.id, {});
-      const rows = result.data || result;
-      setEvidence(rows.map((r: any) => ({
-        id: r.evidence_id,
-        title: r.title || 'Untitled evidence',
-        source: r.source || 'Unknown source',
-        confidence: r.confidence || 'medium',
-      })));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load evidence');
-    } finally {
-      setLoading(false);
-    }
-  }, [scenarioId]);
-
-  useEffect(() => { void setLoading(false); }, []);
-
-  if (loading) return <p className="mu">Loading evidence…</p>;
-  if (error) return <p className="err">{error}</p>;
   if (evidence.length === 0) return <p className="mu">No evidence attached yet.</p>;
 
   return (
@@ -55,8 +38,14 @@ export function EvidenceBrowser({ scenarioId, onEvidenceSelect, canEdit }: Evide
               <td>{e.confidence}</td>
               <td>
                 {canEdit && (
-                  <button className="btn" onClick={() => onEvidenceSelect(e.id)}>
-                    Link/Unlink
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      setSelected(e.id);
+                      onEvidenceSelect(e.id);
+                    }}
+                  >
+                    {selected === e.id ? 'Selected' : 'Link/Unlink'}
                   </button>
                 )}
                 <span className="mu">{e.title}</span>
