@@ -2,14 +2,18 @@ import { useCallback, useEffect, useState } from 'react';
 import { ApiError, AuthError, getDashboard } from './api';
 import { Card, ExceedanceChart, LevelPill } from './components';
 import { naira, pct } from './format';
+import { ReviewButton } from './ReviewButton';
+import { EvidenceBrowser } from './EvidenceBrowser';
+import { ResearchResults } from './ResearchResults';
 import type { Dashboard as Dash } from './types';
 
 interface Props { canEdit: boolean; onOpen: (id: string) => void; goScenarios: () => void; goLibrary: () => void; onSessionEnded: () => void }
-
 export default function Dashboard({ canEdit, onOpen, goScenarios, goLibrary, onSessionEnded }: Props) {
   const [d, setD] = useState<Dash | null>(null);
   const [drafts, setDrafts] = useState<boolean | undefined>(undefined);
   const [error, setError] = useState('');
+  const [showEvidence, setShowEvidence] = useState(false);
+  const [showResearch, setShowResearch] = useState(false);
 
   const load = useCallback(async () => {
     try { setD(await getDashboard(drafts)); setError(''); }
@@ -19,17 +23,18 @@ export default function Dashboard({ canEdit, onOpen, goScenarios, goLibrary, onS
 
   if (error) return <div role="alert" className="err block">{error}</div>;
   if (!d) return <p className="mu">Loading…</p>;
+
   const p = d.portfolio;
+
   return (
-    <>
+    < >
       <div className="head"><div><h1>Dashboard</h1>
-        <p className="mu">All of this organisation&apos;s scenarios added together.</p></div>
+        <p className="mu">All of this organisation's scenarios added together.</p></div>
         <label className="radio"><input type="checkbox" checked={d.include_drafts} onChange={(e) => setDrafts(e.target.checked)} /> Include draft scenarios</label></div>
       {!p ? (
         <Card>
           <h2>{d.excluded > 0 ? 'No approved scenarios yet' : 'Nothing to show yet'}</h2>
-          <p className="mu">{d.excluded > 0 ? `${d.excluded} draft scenario${d.excluded === 1 ? ' is' : 's are'} not counted. Tick “Include draft scenarios” to see them.`
-            : 'Start by adding the controls you have, then create your first scenario.'}</p>
+          <p className="mu">{d.excluded > 0 ? `${d.excluded} draft scenario${d.excluded === 1 ? ' is' : 's are'} not counted. Tick "Include draft scenarios" to see them.` : 'Start by adding the controls you have, then create your first scenario.'}</p>
           <p className="row"><button className="btn" onClick={goLibrary}>Control library</button>
             <button className="btn pri" onClick={goScenarios}>{canEdit ? 'Create a scenario' : 'View scenarios'}</button></p>
         </Card>
@@ -46,7 +51,7 @@ export default function Dashboard({ canEdit, onOpen, goScenarios, goLibrary, onS
           <Card className="plain">
             <h3>What this means</h3>
             <p>Expect to lose about {naira(p.residual)} a year across {p.count} scenario{p.count === 1 ? '' : 's'}; without any controls it would be about {naira(p.inherent)}. Your controls cut it by {pct(p.effectiveness)}.</p>
-            <p>The combined 1-in-10 year is {naira(p.p90)}, not the {naira(p.sum_of_p90)} you would get by adding each scenario&apos;s own 1-in-10 figure: bad years rarely all happen together.</p>
+            <p>The combined 1-in-10 year is {naira(p.p90)}, not the {naira(p.sum_of_p90)} you would get by adding each scenario's own 1-in-10 figure: bad years rarely all happen together.</p>
             {d.excluded > 0 && <p className="mu">{d.excluded} scenario{d.excluded === 1 ? '' : 's'} not counted because {d.excluded === 1 ? 'it is' : 'they are'} not approved.</p>}
           </Card>
           <Card>
@@ -66,7 +71,16 @@ export default function Dashboard({ canEdit, onOpen, goScenarios, goLibrary, onS
           <Card><h3>Chance of losing more than each amount in a year</h3><ExceedanceChart points={p.exceedance} appetite={p.appetite} /></Card>
         </>
       )}
-      <p className="mu small">Calculated live from the saved scenarios: {d.n.toLocaleString()} simulated years each, {d.distribution}. Small differences from a single scenario&apos;s own run are normal sampling noise.</p>
+      {p && (
+        <>
+          <ReviewButton scenarioId={d.id ? d.id : ''} canEdit={canEdit} role={canEdit ? 'analyst' : 'viewer'} onReview={(decision) => { setShowEvidence(false); setShowResearch(false); }} disabled={!canEdit} />
+          <button className="btn" onClick={() => setShowEvidence(true)}>{showEvidence ? 'Hide evidence' : 'Evidence library'}</button>
+          <button className="btn" onClick={() => setShowResearch(true)}>{showResearch ? 'Hide research' : 'AI research'}</button>
+          {showEvidence && <EvidenceBrowser scenarioId={d.id ? d.id : ''} onEvidenceSelect={() => { setShowEvidence(false); }} canEdit={canEdit} />}
+          {showResearch && <ResearchResults suggestions={[]} onViewSource={() => { setShowResearch(false); }} canEdit={canEdit} />}
+        </>
+      )}
+      <p className="mu small">Calculated live from the saved scenarios: {d.n.toLocaleString()} simulated years each, {d.distribution}. Small differences from a single scenario's own run are normal sampling noise.</p>
     </>
   );
 }
