@@ -1,0 +1,75 @@
+import type { Control, Dashboard, Me, Member, OrgSettings, Role, RunRow, SavePayload, SavedRun, ScenarioDetail, ScenarioRow } from './types';
+
+export class ApiError extends Error {}
+/** The session has ended (or never started): the person must sign in again. */
+export class AuthError extends ApiError {}
+
+function describe(detail: unknown): string {
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) {
+    return detail.map((d) => (d && typeof d === 'object' && 'msg' in d ? String((d as { msg: unknown }).msg) : String(d))).join('; ');
+  }
+  return 'The request was not accepted';
+}
+
+interface Options { fetchImpl?: typeof fetch; keepOn401?: boolean }
+
+/** All calls go through here: same-origin cookie, and the header that proves the request came from this app. */
+export async function request<T>(method: string, path: string, body?: unknown, opts: Options = {}): Promise<T> {
+  const f = opts.fetchImpl ?? fetch;
+  let res: Response;
+  try {
+    res = await f(`/api${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fairstudio' },
+      credentials: 'same-origin',
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiError('Cannot reach the server. Check that it is running and try again.');
+  }
+  if (res.ok) return (await res.json()) as T;
+  const detail = ((await res.json().catch(() => ({}))) as { detail?: unknown }).detail;
+  if (res.status === 401 && !opts.keepOn401) throw new AuthError('Your session has ended. Please sign in again.');
+  if (res.status === 403 && detail === 'password_change_required') throw new ApiError('Choose a new password first.');
+  if (res.status === 403 && typeof detail === 'string' && detail.startsWith('Your role')) throw new ApiError('Your role does not allow this.');
+  if (res.status === 422 && Array.isArray(detail)) throw new ApiError(`Some inputs were not accepted: ${describe(detail)}`);
+  if ([400, 401, 403, 409, 422, 429].includes(res.status)) throw new ApiError(describe(detail));
+  if (res.status === 503) throw new ApiError('The service is not ready (database or settings). Ask your administrator to check it.');
+  throw new ApiError(`Something went wrong on the server (${res.status}). Please try again.`);
+}
+
+export const getMe = () => request<Me>('GET', '/auth/me');
+export const login = (email: string, password: string) => request<Me>('POST', '/auth/login', { email, password }, { keepOn401: true });
+export const logout = () => request<{ status: string }>('POST', '/auth/logout');
+export const switchOrg = (orgId: string) => request<Me>('POST', '/auth/switch-org', { org_id: orgId });
+export const changePassword = (current_password: string, new_password: string) =>
+  request<{ status: string }>('POST', '/auth/change-password', { current_password, new_password });
+
+export const listMembers = () => request<Member[]>('GET', '/orgs/current/members');
+export const addMember = (m: { email: string; name: string; role: Role; initial_password?: string }) =>
+  request<Member>('POST', '/orgs/current/members', m);
+export const updateMember = (id: string, patch: { role?: Role; is_active?: boolean }) =>
+  request<Member>('PATCH', `/orgs/current/members/${id}`, patch);
+export const resetPassword = (id: string, initial_password: string) =>
+  request<{ status: string }>('POST', `/orgs/current/members/${id}/reset-password`, { initial_password });
+
+export const getSettings = () => request<OrgSettings>('GET', '/orgs/current/settings');
+export const putSettings = (s: OrgSettings) => request<OrgSettings>('PUT', '/orgs/current/settings', s);
+
+export type ControlInput = Partial<Pick<Control, 'code' | 'name' | 'description' | 'status' | 'tef_red' | 'vuln_red' | 'lm_red' | 'coverage' | 'cost' | 'archived'>>;
+export const listControls = (includeArchived = false) => request<Control[]>('GET', `/controls${includeArchived ? '?include_archived=true' : ''}`);
+export const createControl = (c: ControlInput & { code: string; name: string }) => request<Control>('POST', '/controls', c);
+export const patchControl = (id: string, c: ControlInput) => request<Control>('PATCH', `/controls/${id}`, c);
+
+export const listScenarios = (includeArchived = false) => request<ScenarioRow[]>('GET', `/scenarios${includeArchived ? '?include_archived=true' : ''}`);
+export const getScenario = (id: string) => request<ScenarioDetail>('GET', `/scenarios/${id}`);
+export const createScenario = (p: SavePayload) => request<ScenarioDetail>('POST', '/scenarios', p);
+export const saveScenario = (id: string, p: SavePayload) => request<ScenarioDetail>('PUT', `/scenarios/${id}`, p);
+export const duplicateScenario = (id: string) => request<ScenarioDetail>('POST', `/scenarios/${id}/duplicate`);
+export const archiveScenario = (id: string, archived: boolean) => request<ScenarioDetail>('PATCH', `/scenarios/${id}`, { archived });
+export const runScenario = (id: string, o: { n?: number; seed?: number; dist?: string; appetite?: number }) => request<SavedRun>('POST', `/scenarios/${id}/run`, o);
+export const listRuns = (id: string) => request<RunRow[]>('GET', `/scenarios/${id}/runs`);
+export const getRun = (id: string, runId: string) => request<SavedRun>('GET', `/scenarios/${id}/runs/${runId}`);
+
+export const getDashboard = (includeDrafts?: boolean) => request<Dashboard>('GET', `/dashboard${includeDrafts === undefined ? '' : `?include_drafts=${includeDrafts}`}`);

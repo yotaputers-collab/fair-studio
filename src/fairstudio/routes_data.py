@@ -1,0 +1,195 @@
+"""Endpoints: organisation settings, control library, scenarios (versioned), saved runs, dashboard."""
+from __future__ import annotations
+
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from . import store
+from .auth import Ctx, get_ctx, require_admin, require_analyst
+
+Status = Literal["implemented", "partial", "not_implemented"]
+Dist = Literal["triangular", "uniform", "pert"]
+Triple = list[float]
+Frac = Field(ge=0, le=1)
+
+settings_router = APIRouter(prefix="/orgs/current", tags=["settings"])
+controls_router = APIRouter(prefix="/controls", tags=["controls"])
+scenarios_router = APIRouter(prefix="/scenarios", tags=["scenarios"])
+dashboard_router = APIRouter(tags=["dashboard"])
+
+
+# ---- settings ------------------------------------------------------------------------------------------------------
+class SettingsIn(BaseModel):
+    appetite_annual: float = Field(ge=0, le=1e15)
+    iterations: int = Field(ge=100, le=200_000)
+    distribution: Dist
+    approval_valid_months: int = Field(ge=1, le=120)
+    level_medium: float = Field(ge=0, le=1e15)
+    level_high: float = Field(ge=0, le=1e15)
+    level_critical: float = Field(ge=0, le=1e15)
+    partial_coverage: float = Frac
+    include_drafts: bool
+
+    @model_validator(mode="after")
+    def ordered(self) -> "SettingsIn":
+        if not (self.level_medium <= self.level_high <= self.level_critical):
+            raise ValueError("Risk levels must rise: Medium, then High, then Critical")
+        return self
+
+
+@settings_router.get("/settings")
+def get_settings(ctx: Ctx = Depends(get_ctx)) -> dict:
+    return store.get_settings(ctx.conn, ctx.org_id)  # type: ignore[arg-type]
+
+
+@settings_router.put("/settings")
+def put_settings(body: SettingsIn, ctx: Ctx = Depends(require_admin)) -> dict:
+    return store.save_settings(ctx, body.model_dump())
+
+
+# ---- control library -----------------------------------------------------------------------------------------------
+class ControlSave(BaseModel):
+    code: str = Field(min_length=1, max_length=40)
+    name: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=1000)
+    status: Status = "not_implemented"
+    tef_red: float = Field(default=0, ge=0, le=1)
+    vuln_red: float = Field(default=0, ge=0, le=1)
+    lm_red: float = Field(default=0, ge=0, le=1)
+    coverage: float | None = Field(default=None, ge=0, le=1)
+    cost: float | None = Field(default=None, ge=0, le=1e15)
+
+    @field_validator("code", "name")
+    @classmethod
+    def trimmed(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("must not be blank")
+        return v
+
+
+class ControlPatch(BaseModel):
+    code: str | None = Field(default=None, min_length=1, max_length=40)
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=1000)
+    status: Status | None = None
+    tef_red: float | None = Field(default=None, ge=0, le=1)
+    vuln_red: float | None = Field(default=None, ge=0, le=1)
+    lm_red: float | None = Field(default=None, ge=0, le=1)
+    coverage: float | None = Field(default=None, ge=0, le=1)
+    cost: float | None = Field(default=None, ge=0, le=1e15)
+    archived: bool | None = None
+
+
+@controls_router.get("")
+def list_controls(include_archived: bool = False, ctx: Ctx = Depends(get_ctx)) -> list[dict]:
+    return store.list_controls(ctx.conn, ctx.org_id, include_archived)  # type: ignore[arg-type]
+
+
+@controls_router.post("", status_code=201)
+def create_control(body: ControlSave, ctx: Ctx = Depends(require_analyst)) -> dict:
+    return store.create_control(ctx, body.model_dump())
+
+
+@controls_router.patch("/{control_id}")
+def patch_control(control_id: str, body: ControlPatch, ctx: Ctx = Depends(require_analyst)) -> dict:
+    # fields sent as null clear optional values (coverage, cost); omitted fields stay as they are
+    return store.update_control(ctx, control_id, body.model_dump(exclude_unset=True))
+
+
+# ---- scenarios -----------------------------------------------------------------------------------------------------
+class Link(BaseModel):
+    control_id: str = Field(max_length=64)
+    tef_red: float | None = Field(default=None, ge=0, le=1)
+    vuln_red: float | None = Field(default=None, ge=0, le=1)
+    lm_red: float | None = Field(default=None, ge=0, le=1)
+    note: str = Field(default="", max_length=500)
+
+
+class ScenarioSave(BaseModel):
+    code: str | None = Field(default=None, max_length=40)
+    name: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=2000)
+    tef: Triple = Field(min_length=3, max_length=3)
+    vuln: Triple = Field(min_length=3, max_length=3)
+    primary: Triple = Field(min_length=3, max_length=3)
+    secondary: Triple = Field(min_length=3, max_length=3)
+    controls: list[Link] = Field(default_factory=list, max_length=60)
+    version: int | None = None  # the version you opened: needed when saving changes to an existing scenario
+
+    @field_validator("name")
+    @classmethod
+    def name_not_blank(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("must not be blank")
+        return v.strip()
+
+
+class ArchiveIn(BaseModel):
+    archived: bool
+
+
+class RunIn(BaseModel):
+    n: int | None = Field(default=None, ge=100, le=200_000)
+    seed: int | None = Field(default=None, ge=0, lt=2**31)
+    dist: Dist | None = None
+    appetite: float | None = Field(default=None, ge=0)
+
+
+@scenarios_router.get("")
+def list_scenarios(include_archived: bool = False, ctx: Ctx = Depends(get_ctx)) -> list[dict]:
+    return store.list_scenarios(ctx.conn, ctx.org_id, include_archived)  # type: ignore[arg-type]
+
+
+@scenarios_router.post("", status_code=201)
+def create_scenario(body: ScenarioSave, ctx: Ctx = Depends(require_analyst)) -> dict:
+    return store.save_scenario(ctx, body.model_dump(), None)
+
+
+@scenarios_router.get("/{scenario_id}")
+def get_scenario(scenario_id: str, ctx: Ctx = Depends(get_ctx)) -> dict:
+    d = store.detail(ctx.conn, ctx.org_id, scenario_id)  # type: ignore[arg-type]
+    if not d:
+        raise HTTPException(404, "Scenario not found")
+    return d
+
+
+@scenarios_router.put("/{scenario_id}")
+def save_scenario(scenario_id: str, body: ScenarioSave, ctx: Ctx = Depends(require_analyst)) -> dict:
+    return store.save_scenario(ctx, body.model_dump(), scenario_id)
+
+
+@scenarios_router.post("/{scenario_id}/duplicate", status_code=201)
+def duplicate(scenario_id: str, ctx: Ctx = Depends(require_analyst)) -> dict:
+    return store.duplicate_scenario(ctx, scenario_id)
+
+
+@scenarios_router.patch("/{scenario_id}")
+def archive(scenario_id: str, body: ArchiveIn, ctx: Ctx = Depends(require_analyst)) -> dict:
+    return store.set_archived(ctx, scenario_id, body.archived)
+
+
+@scenarios_router.post("/{scenario_id}/run")
+def run(scenario_id: str, body: RunIn, ctx: Ctx = Depends(require_analyst)) -> dict:
+    return store.run_scenario(ctx, scenario_id, body.n, body.seed, body.dist, body.appetite)
+
+
+@scenarios_router.get("/{scenario_id}/runs")
+def runs(scenario_id: str, ctx: Ctx = Depends(get_ctx)) -> list[dict]:
+    return store.list_runs(ctx.conn, ctx.org_id, scenario_id)  # type: ignore[arg-type]
+
+
+@scenarios_router.get("/{scenario_id}/runs/{run_id}")
+def one_run(scenario_id: str, run_id: str, ctx: Ctx = Depends(get_ctx)) -> dict:
+    r = store.get_run(ctx.conn, ctx.org_id, scenario_id, run_id)  # type: ignore[arg-type]
+    if not r:
+        raise HTTPException(404, "Run not found")
+    return r
+
+
+# ---- dashboard -----------------------------------------------------------------------------------------------------
+@dashboard_router.get("/dashboard")
+def dashboard(include_drafts: bool | None = None, ctx: Ctx = Depends(get_ctx)) -> dict:
+    return store.dashboard(ctx.conn, ctx.org_id, include_drafts)  # type: ignore[arg-type]

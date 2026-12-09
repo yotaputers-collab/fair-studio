@@ -1,0 +1,12 @@
+{
+  "id": "SCN-01", "name": "Phishing Attack - Staff Credential Theft",
+  "tef": [8, 24, 52], "vuln": [0.12, 0.31, 0.58],
+  "primary": [30000000, 80000000, 250000000], "secondary": [7500000, 12000000, 34000000],
+  "controls": [
+    {"id": "CTRL-015", "name": "O365 Advanced Threat Protection", "tef_red": 0.45, "vuln_red": 0.2, "lm_red": 0.1, "implemented": false},
+    {"id": "CTRL-003", "name": "MFA for All Users", "tef_red": 0, "vuln_red": 0.7, "lm_red": 0, "implemented": false},
+    {"id": "CTRL-004", "name": "Security Awareness Training", "tef_red": 0.25, "vuln_red": 0.25, "lm_red": 0, "implemented": true},
+    {"id": "CTRL-005", "name": "Phishing Simulation Program", "tef_red": 0.2, "vuln_red": 0.2, "lm_red": 0, "implemented": false},
+    {"id": "CTRL-011", "name": "Incident Response Plan", "tef_red": 0.1, "vuln_red": 0.2, "lm_red": 0.4, "implemented": true}
+  ]
+}
