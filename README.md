@@ -7,7 +7,7 @@ show their basis.
 | Part | Where | State |
 |---|---|---|
 | FAIR Monte Carlo engine (triangular default; uniform and PERT available; controls, what-ifs, sensitivity) | `src/fairstudio/engine.py` | Done, tested against your workbook |
-| Agent harness: skills, tools, approval gate, basis rule, roles, audit; automatic research with citations | `src/fairstudio/agent/`, `research.py`, `skills/` | Done, tested; no model or search provider attached yet |
+| Agent harness: skills, tools, approval gate, basis rule, roles, audit; automatic research with citations | `src/fairstudio/agent/`, `research.py`, `skills/` | Done, tested; settings for model and search exist, no model client yet |
 | **Sign-in, organisations, roles, sessions** | `auth.py`, `routes.py`, `admin.py` | **Done (this stage), tested on real Postgres** |
 | Database: Postgres 16, migrations, row-level security, restricted app role, append-only audit log | `db/migrations/`, `migrate.py` | Done, tested |
 | HTTP API: health, sign-in, members, skills, simulate | `api.py` | Done |
@@ -101,6 +101,20 @@ Formulas, control combining (Partial = 0.5) and summary statistics reproduce for
 "Without Controls" cell is a single random iteration; dashboard P90/P95 add scenario percentiles; SCN_04 proposed-control formulas skip
 and double-count controls; control names differ between SCN_04 and the library; SCN_02/03 justification ranges differ from simulated
 inputs; SCN_01 runs 1,001 iterations; results use unseeded RAND().
+
+## Choosing the model and the web search
+You choose both in `.env`, not in the web app. After a change, run `docker compose up -d api web`.
+
+    AI_MODEL_PROVIDER=openai        # or ollama, azure-openai ... leave empty to keep AI off
+    AI_MODEL_NAME=gpt-4.1-mini      # the exact model name of your provider
+    AI_MODEL_BASE_URL=              # only if your provider needs one
+    AI_MODEL_API_KEY=               # not needed for a local ollama
+    SEARCH_PROVIDER=tavily          # tavily is the supported web search; none turns research off
+    TAVILY_API_KEY=tvly-...
+
+To see what is set, sign in and open **http://127.0.0.1:8000/ai/status**. It shows the provider names, whether a key is
+present, and which setting is still missing. It never shows a key. While `AI_MODEL_PROVIDER` is empty the AI pages stay empty and
+nothing is sent to any provider. A client for the model is not written yet; the search provider is (`providers.py`).
 
 ## Automatic research
 The model finds and reads sources and extracts figures; `research.derive_three_point` does the arithmetic (min/max from reported

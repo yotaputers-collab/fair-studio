@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .agent.skills import load_skills
-from . import simcore
+from . import providers, simcore
 from .auth import Ctx, get_ctx, require_analyst
 from .routes import auth_router, orgs_router
 from .routes_data import controls_router, dashboard_router, evidence_router, scenarios_router, settings_router
@@ -86,6 +86,12 @@ def health_db() -> dict:
     except Exception:  # never echo connection details
         raise HTTPException(503, "database is not reachable")
     return {"status": "ok"}
+
+
+@app.get("/ai/status")
+def ai_status(ctx: Ctx = Depends(get_ctx)) -> dict:
+    """Which model and search provider are set in .env. No secret is returned."""
+    return providers.ai_status()
 
 
 @app.get("/skills")

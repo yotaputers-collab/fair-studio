@@ -63,6 +63,13 @@ services:
       <<: *app-db
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       SESSION_HOURS: ${SESSION_HOURS:-12}
+      # AI settings, chosen in .env (see .env.example). Empty values mean "not set up".
+      AI_MODEL_PROVIDER: ${AI_MODEL_PROVIDER:-}
+      AI_MODEL_NAME: ${AI_MODEL_NAME:-}
+      AI_MODEL_BASE_URL: ${AI_MODEL_BASE_URL:-}
+      AI_MODEL_API_KEY: ${AI_MODEL_API_KEY:-}
+      SEARCH_PROVIDER: ${SEARCH_PROVIDER:-tavily}
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
     ports:
       - "127.0.0.1:8000:8000"   # local only; put a TLS reverse proxy in front for anything else
     read_only: true
