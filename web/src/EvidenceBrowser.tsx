@@ -1,5 +1,5 @@
 import { useCallback, useState, useEffect } from 'react';
-import { getCtx } from './api';
+import { request } from './api';
 
 export interface EvidenceBrowserProps {
   scenarioId: string | null;
@@ -15,12 +15,8 @@ export function EvidenceBrowser({ scenarioId, onEvidenceSelect, canEdit }: Evide
   useCallback(async () => {
     if (!scenarioId) return;
     try {
-      const ctx: { conn: any; org_id: string } = await getCtx();
-      // Fetch evidence linked to this scenario's input_evidence
-      const rows = ctx.conn.execute(
-        'SELECT ie.evidence_id, e.title, e.source, e.confidence FROM input_evidence ie JOIN evidence e ON ie.evidence_id = e.id WHERE ie.org_id = $1 AND ie.scenario_id = $2',
-        [ctx.org_id, scenarioId]
-      ).fetchall();
+      // Fetch evidence linked to this scenario via API
+      const rows = await request('/api/evidence?scenarioId=' + scenarioId + '&orgId=' + (await request('/api/org/me')).org.id, {});
       setEvidence(rows.map((r: any) => ({
         id: r.evidence_id,
         title: r.title || 'Untitled evidence',
@@ -34,7 +30,7 @@ export function EvidenceBrowser({ scenarioId, onEvidenceSelect, canEdit }: Evide
     }
   }, [scenarioId]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void setLoading(false); }, []);
 
   if (loading) return <p className="mu">Loading evidence…</p>;
   if (error) return <p className="err">{error}</p>;

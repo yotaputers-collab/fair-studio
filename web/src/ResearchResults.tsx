@@ -53,7 +53,7 @@ export function ResearchResults({ suggestions, onViewSource, canEdit }: Research
                     target="_blank"
                     rel="noopener"
                     className="link"
-                    onClick={() => onViewSource(s.sourceUrl)}
+                    onClick={() => s.sourceUrl && onViewSource(s.sourceUrl)}
                   >
                     View source
                   </a>
