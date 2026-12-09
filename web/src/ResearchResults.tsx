@@ -1,5 +1,3 @@
-import { useCallback } from 'react';
-
 export interface ResearchSuggestion {
   factor: string;
   value: string;

@@ -73,10 +73,10 @@ export default function Dashboard({ canEdit, onOpen, goScenarios, goLibrary, onS
       )}
       {p && (
         <>
-          <ReviewButton scenarioId={d.id ? d.id : ''} canEdit={canEdit} role={canEdit ? 'analyst' : 'viewer'} onReview={(decision) => { setShowEvidence(false); setShowResearch(false); }} disabled={!canEdit} />
+          <ReviewButton scenarioId={d.scenarios[0]?.id || ''} canEdit={canEdit} role={canEdit ? 'analyst' : 'viewer'} onReview={() => { setShowEvidence(false); setShowResearch(false); }} disabled={!canEdit} />
           <button className="btn" onClick={() => setShowEvidence(true)}>{showEvidence ? 'Hide evidence' : 'Evidence library'}</button>
           <button className="btn" onClick={() => setShowResearch(true)}>{showResearch ? 'Hide research' : 'AI research'}</button>
-          {showEvidence && <EvidenceBrowser scenarioId={d.id ? d.id : ''} onEvidenceSelect={() => { setShowEvidence(false); }} canEdit={canEdit} />}
+          {showEvidence && <EvidenceBrowser scenarioId={d.scenarios[0]?.id || ''} onEvidenceSelect={() => { setShowEvidence(false); }} canEdit={canEdit} />}
           {showResearch && <ResearchResults suggestions={[]} onViewSource={() => { setShowResearch(false); }} canEdit={canEdit} />}
         </>
       )}

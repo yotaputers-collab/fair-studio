@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useState, useEffect } from 'react';
 import { getCtx } from './api';
 
 export interface EvidenceBrowserProps {
@@ -15,10 +15,10 @@ export function EvidenceBrowser({ scenarioId, onEvidenceSelect, canEdit }: Evide
   useCallback(async () => {
     if (!scenarioId) return;
     try {
-      const ctx = await getCtx();
+      const ctx: { conn: any; org_id: string } = await getCtx();
       // Fetch evidence linked to this scenario's input_evidence
       const rows = ctx.conn.execute(
-        "SELECT ie.evidence_id, e.title, e.source, e.confidence FROM input_evidence ie JOIN evidence e ON ie.evidence_id = e.id WHERE ie.org_id = %s AND ie.scenario_id = %s",
+        'SELECT ie.evidence_id, e.title, e.source, e.confidence FROM input_evidence ie JOIN evidence e ON ie.evidence_id = e.id WHERE ie.org_id = $1 AND ie.scenario_id = $2',
         [ctx.org_id, scenarioId]
       ).fetchall();
       setEvidence(rows.map((r: any) => ({

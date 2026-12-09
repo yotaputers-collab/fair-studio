@@ -13,8 +13,8 @@ export function ReviewButton({ scenarioId, canEdit, role, onReview, disabled = f
   const submitReview = useCallback(() => {
     if (!scenarioId) return;
     if (role === 'analyst') {
-      request('POST', `/scenarios/${scenarioId}/review`, { decision: 'request_changes' });
-      onReview('request_changes');
+      request('POST', `/scenarios/${scenarioId}/review`, { decision: 'changes_requested' });
+      onReview('changes_requested');
     } else if (role === 'reviewer') {
       // Reviewer decides: ask what decision, or show modal
       const decision = window.prompt('Approve, request changes, or reject?');
