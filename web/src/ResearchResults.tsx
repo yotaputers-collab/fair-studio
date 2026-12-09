@@ -23,7 +23,7 @@ export function ResearchResults({ suggestions, onViewSource, canEdit }: Research
       <p className="mu small">
         The AI recommends these inputs based on the following evidence.{' '}
         {' '}
-        {suggestions.some((s) => s.confidence === 'high') ? 'High-confidence sources.' : 'Lower confidence — add better data to improve.</span>}
+        {suggestions.some((s) => s.confidence === 'high') ? 'High-confidence sources.' : 'Lower confidence — add better data to improve.}
       </p>
       <table>
         <thead>
