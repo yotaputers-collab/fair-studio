@@ -90,6 +90,26 @@ export interface EvidenceRow {
 }
 export const listEvidence = () => request<EvidenceRow[]>('GET', '/evidence');
 
+// ---- organisation context and assets ---------------------------------------------------------------------------------
+export interface OrgContext {
+  sector: string; size_band: string; countries: string; regulations: string; crown_jewels: string; notes: string;
+  updated_at: string | null; updated_by: string;
+}
+export type OrgContextInput = Omit<OrgContext, 'updated_at' | 'updated_by'>;
+export const getOrgContext = () => request<OrgContext>('GET', '/orgs/current/context');
+export const putOrgContext = (c: OrgContextInput) => request<OrgContext>('PUT', '/orgs/current/context', c);
+
+export interface Asset {
+  id: string; name: string; criticality: string; data_held: string; exposure: string | null;
+  notes: string; archived: boolean; updated_at: string;
+}
+export interface AssetInput {
+  name: string; criticality: string; data_held: string; exposure: string | null; notes: string;
+}
+export const listAssets = (includeArchived = false) => request<Asset[]>('GET', `/assets${includeArchived ? '?include_archived=true' : ''}`);
+export const createAsset = (a: AssetInput) => request<Asset>('POST', '/assets', a);
+export const patchAsset = (id: string, a: Partial<AssetInput> & { archived?: boolean }) => request<Asset>('PATCH', `/assets/${id}`, a);
+
 // ---- AI settings -----------------------------------------------------------------------------------------------------
 export interface AiStatus {
   model: { provider: string; model: string; base_url: string; api_key_set: boolean; ready: boolean; missing: string[] };

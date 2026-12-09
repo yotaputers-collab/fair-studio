@@ -70,6 +70,80 @@ def level_for(residual: float, st: dict) -> str:
     return "LOW"
 
 
+# ---- organisation context and assets -------------------------------------------------------------------------------
+# Who the organisation is, and what it holds. Most AI suggestions are judged against these two.
+CONTEXT_FIELDS = ("sector", "size_band", "countries", "regulations", "crown_jewels", "notes")
+SIZE_BANDS = ("micro", "small", "medium", "large", "enterprise")
+CRITICALITIES = ("low", "medium", "high", "critical")
+EXPOSURES = ("internal", "internet_facing", "vendor_hosted")
+
+
+def get_context(conn: psycopg.Connection, org_id: str) -> dict:
+    r = conn.execute(
+        """SELECT c.sector, c.size_band, c.countries, c.regulations, c.crown_jewels, c.notes, c.updated_at,
+                  u.name AS updated_by
+           FROM org_context c LEFT JOIN users u ON u.id = c.updated_by WHERE c.org_id = %s""", (org_id,)).fetchone()
+    if not r:
+        return {**{k: "" for k in CONTEXT_FIELDS}, "updated_at": None, "updated_by": ""}
+    return {**{k: r[k] for k in CONTEXT_FIELDS}, "updated_at": r["updated_at"].isoformat(), "updated_by": r["updated_by"] or ""}
+
+
+def save_context(ctx: Ctx, p: dict) -> dict:
+    cols = list(CONTEXT_FIELDS)
+    ctx.conn.execute(
+        f"INSERT INTO org_context (org_id, updated_by, {', '.join(cols)}) VALUES (%s, %s, {', '.join(['%s'] * len(cols))}) "
+        f"ON CONFLICT (org_id) DO UPDATE SET {', '.join(f'{c} = EXCLUDED.{c}' for c in cols)}, "
+        "updated_by = EXCLUDED.updated_by, updated_at = now()",
+        [ctx.org_id, ctx.user_id] + [p[c] for c in cols])
+    audit(ctx, "context_updated", {c: p[c] for c in cols if p[c]})
+    return get_context(ctx.conn, ctx.org_id)  # type: ignore[arg-type]
+
+
+def asset_dict(r: dict) -> dict:
+    return {"id": str(r["id"]), "name": r["name"], "criticality": r["criticality"] or "", "data_held": r["data_held"] or "",
+            "exposure": r["exposure"], "notes": r["notes"], "archived": r["archived"], "updated_at": r["updated_at"].isoformat()}
+
+
+def list_assets(conn: psycopg.Connection, org_id: str, include_archived: bool = False) -> list[dict]:
+    rows = conn.execute("SELECT * FROM assets WHERE org_id = %s AND (%s OR NOT archived) ORDER BY lower(name)",
+                        (org_id, include_archived)).fetchall()
+    return [asset_dict(r) for r in rows]
+
+
+def get_asset(conn: psycopg.Connection, org_id: str, aid: str) -> dict | None:
+    r = conn.execute("SELECT * FROM assets WHERE id = %s AND org_id = %s", (as_uuid(aid), org_id)).fetchone()
+    return asset_dict(r) if r else None
+
+
+def create_asset(ctx: Ctx, p: dict) -> dict:
+    row = ctx.conn.execute(
+        """INSERT INTO assets (org_id, name, criticality, data_held, exposure, notes, source)
+           VALUES (%s, %s, %s, %s, %s, %s, 'manual') RETURNING id""",
+        (ctx.org_id, p["name"], p["criticality"], p["data_held"], p["exposure"], p["notes"])).fetchone()
+    audit(ctx, "asset_created", {"asset_id": str(row["id"]), "name": p["name"]})  # type: ignore[index]
+    return get_asset(ctx.conn, ctx.org_id, str(row["id"]))  # type: ignore[index,arg-type,return-value]
+
+
+def update_asset(ctx: Ctx, aid: str, patch: dict) -> dict:
+    cur = get_asset(ctx.conn, ctx.org_id, aid)  # type: ignore[arg-type]
+    if not cur:
+        raise HTTPException(404, "Asset not found")
+    new = {**cur, **patch}
+    ctx.conn.execute(
+        """UPDATE assets SET name = %s, criticality = %s, data_held = %s, exposure = %s, notes = %s, archived = %s,
+                            updated_at = now() WHERE id = %s AND org_id = %s""",
+        (new["name"], new["criticality"], new["data_held"], new["exposure"], new["notes"], new["archived"],
+         as_uuid(aid), ctx.org_id))
+    audit(ctx, "asset_updated", {"asset_id": aid, "name": new["name"],
+                                "changed": sorted(k for k in patch if patch[k] != cur.get(k))})
+    return get_asset(ctx.conn, ctx.org_id, aid)  # type: ignore[arg-type,return-value]
+
+
+def context_basis(conn: psycopg.Connection, org_id: str) -> dict:
+    """The profile and the asset inventory as the agent reads them: one call, no change to any data."""
+    return {"context": get_context(conn, org_id), "assets": list_assets(conn, org_id)}
+
+
 # ---- control library -----------------------------------------------------------------------------------------------
 def control_dict(r: dict) -> dict:
     return {"id": str(r["id"]), "code": r["code"], "name": r["name"], "description": r["description"], "status": r["status"],

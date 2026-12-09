@@ -4,6 +4,7 @@ import AgentWorkspace from './AgentWorkspace';
 import AiProposalsPage from './AiProposalsPage';
 import AiSettingsPage from './AiSettingsPage';
 import ChangePassword from './ChangePassword';
+import ContextAssetsPage from './ContextAssetsPage';
 import EvidenceLibraryPage from './EvidenceLibraryPage';
 import Login from './Login';
 import ControlLibrary from './ControlLibrary';
@@ -15,8 +16,8 @@ import SettingsPage from './SettingsPage';
 import type { Me } from './types';
 
 type State = { status: 'loading' } | { status: 'out' } | { status: 'error'; message: string } | { status: 'in'; me: Me };
-type Page = 'dashboard' | 'scenarios' | 'library' | 'register' | 'evidence' | 'agent' | 'proposals' | 'settings' | 'ai' | 'people' | 'password';
-const COMING = ['Context & assets', 'Reports', 'Help & guides'];
+type Page = 'dashboard' | 'scenarios' | 'context' | 'library' | 'register' | 'evidence' | 'agent' | 'proposals' | 'settings' | 'ai' | 'people' | 'password';
+const COMING = ['Reports', 'Help & guides'];
 
 export default function App() {
   const [state, setState] = useState<State>({ status: 'loading' });
@@ -66,6 +67,7 @@ export default function App() {
         </div>
         <button className={`nv${page === 'dashboard' ? ' on' : ''}`} onClick={() => go('dashboard')}>Dashboard</button>
         <button className={`nv${page === 'scenarios' ? ' on' : ''}`} onClick={() => go('scenarios')}>Scenarios</button>
+        <button className={`nv${page === 'context' ? ' on' : ''}`} onClick={() => go('context')}>Context &amp; assets</button>
         <button className={`nv${page === 'library' ? ' on' : ''}`} onClick={() => go('library')}>Control library</button>
         <button className={`nv${page === 'register' ? ' on' : ''}`} onClick={() => go('register')}>Risk register</button>
         <button className={`nv${page === 'evidence' ? ' on' : ''}`} onClick={() => go('evidence')}>Evidence library</button>
@@ -86,6 +88,7 @@ export default function App() {
         {page === 'dashboard' && <Dashboard canEdit={canEdit} onSessionEnded={signedOut} goLibrary={() => go('library')} goScenarios={() => go('scenarios')}
           onOpen={(id) => { setTarget(id); setPage('scenarios'); }} />}
         {page === 'scenarios' && <Scenarios key={target ?? 'list'} initialOpen={target} canEdit={canEdit} roleLabel={ROLE_LABEL[role]} onSessionEnded={signedOut} goLibrary={() => go('library')} />}
+        {page === 'context' && <ContextAssetsPage canEdit={canEdit} onSessionEnded={signedOut} />}
         {page === 'library' && <ControlLibrary canEdit={canEdit} onSessionEnded={signedOut} />}
         {page === 'register' && <RiskRegister canEdit={canEdit} role={role} onSessionEnded={signedOut}
           onOpen={(id) => { setTarget(id); setPage('scenarios'); }} />}

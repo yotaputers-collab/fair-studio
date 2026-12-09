@@ -15,6 +15,8 @@ Triple = list[float]
 Frac = Field(ge=0, le=1)
 
 settings_router = APIRouter(prefix="/orgs/current", tags=["settings"])
+context_router = APIRouter(prefix="/orgs/current", tags=["context"])
+assets_router = APIRouter(prefix="/assets", tags=["assets"])
 controls_router = APIRouter(prefix="/controls", tags=["controls"])
 scenarios_router = APIRouter(prefix="/scenarios", tags=["scenarios"])
 evidence_router = APIRouter(prefix="/evidence", tags=["evidence"])
@@ -48,6 +50,87 @@ def get_settings(ctx: Ctx = Depends(get_ctx)) -> dict:
 @settings_router.put("/settings")
 def put_settings(body: SettingsIn, ctx: Ctx = Depends(require_admin)) -> dict:
     return store.save_settings(ctx, body.model_dump())
+
+
+# ---- organisation context and assets -------------------------------------------------------------------------------
+class ContextIn(BaseModel):
+    sector: str = Field(default="", max_length=120)
+    size_band: str = Field(default="", max_length=20)
+    countries: str = Field(default="", max_length=200)
+    regulations: str = Field(default="", max_length=1000)
+    crown_jewels: str = Field(default="", max_length=1000)
+    notes: str = Field(default="", max_length=2000)
+
+    @field_validator("sector", "countries", "regulations", "crown_jewels", "notes")
+    @classmethod
+    def trimmed(cls, v: str) -> str:
+        return v.strip()
+
+    @field_validator("size_band")
+    @classmethod
+    def known_band(cls, v: str) -> str:
+        v = v.strip()
+        if v and v not in store.SIZE_BANDS:
+            raise ValueError("Use one of: " + ", ".join(store.SIZE_BANDS) + ", or leave it blank")
+        return v
+
+
+@context_router.get("/context")
+def get_context(ctx: Ctx = Depends(get_ctx)) -> dict:
+    """The organisation profile: sector, size, countries, rules that apply, and what matters most."""
+    return store.get_context(ctx.conn, ctx.org_id)  # type: ignore[arg-type]
+
+
+@context_router.put("/context")
+def put_context(body: ContextIn, ctx: Ctx = Depends(require_analyst)) -> dict:
+    """Save the profile. Analysts and admins only. AI suggestions read it."""
+    return store.save_context(ctx, body.model_dump())
+
+
+class AssetIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    criticality: Literal["", "low", "medium", "high", "critical"] = ""
+    data_held: str = Field(default="", max_length=300)
+    exposure: Literal["internal", "internet_facing", "vendor_hosted"] | None = None
+    notes: str = Field(default="", max_length=500)
+
+    @field_validator("name")
+    @classmethod
+    def name_not_blank(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("must not be blank")
+        return v
+
+    @field_validator("data_held", "notes")
+    @classmethod
+    def trimmed(cls, v: str) -> str:
+        return v.strip()
+
+
+class AssetPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    criticality: Literal["", "low", "medium", "high", "critical"] | None = None
+    data_held: str | None = Field(default=None, max_length=300)
+    exposure: Literal["internal", "internet_facing", "vendor_hosted"] | None = None
+    notes: str | None = Field(default=None, max_length=500)
+    archived: bool | None = None
+
+
+@assets_router.get("")
+def list_assets(include_archived: bool = False, ctx: Ctx = Depends(get_ctx)) -> list[dict]:
+    """The asset inventory of this organisation, by name."""
+    return store.list_assets(ctx.conn, ctx.org_id, include_archived)  # type: ignore[arg-type]
+
+
+@assets_router.post("", status_code=201)
+def create_asset(body: AssetIn, ctx: Ctx = Depends(require_analyst)) -> dict:
+    return store.create_asset(ctx, body.model_dump())
+
+
+@assets_router.patch("/{asset_id}")
+def patch_asset(asset_id: str, body: AssetPatch, ctx: Ctx = Depends(require_analyst)) -> dict:
+    return store.update_asset(ctx, asset_id, body.model_dump(exclude_unset=True))
 
 
 # ---- control library -----------------------------------------------------------------------------------------------

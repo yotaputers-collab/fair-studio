@@ -9,6 +9,13 @@ x-app-db: &app-db            # the application connects as a restricted role; se
   PGUSER: fairstudio_app
   PGPASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env}
 
+x-app-build: &app-build      # one Python image for the API, the migration and the tests
+  context: .
+  target: runtime
+  args:
+    # set PIP_INDEX_URL in .env to use a mirror when pypi.org is slow or blocked; it must end with /simple
+    PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+
 services:
   db:
     image: postgres:16-alpine
@@ -32,8 +39,7 @@ services:
 
   migrate:                    # creates and updates the tables on every start; safe to repeat
     build:
-      context: .
-      target: runtime
+      <<: *app-build
     command: ["python", "-m", "fairstudio.migrate"]
     depends_on:
       db:
@@ -51,8 +57,7 @@ services:
 
   api:
     build:
-      context: .
-      target: runtime
+      <<: *app-build
     restart: unless-stopped
     depends_on:
       db:
@@ -102,7 +107,7 @@ services:
   test:
     profiles: ["test"]
     build:
-      context: .
+      <<: *app-build
       target: test
     depends_on:
       db:

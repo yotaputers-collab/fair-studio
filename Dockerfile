@@ -1,15 +1,20 @@
 # syntax=docker/dockerfile:1
 FROM python:3.12-slim AS base
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+# A slow or filtered link can drop a download. Keep the wheels between builds and retry, so one reset does not fail the build.
+# Use a mirror when pypi.org is slow or blocked:  docker compose build --build-arg PIP_INDEX_URL=https://your.mirror/simple
+ARG PIP_INDEX_URL=https://pypi.org/simple
 WORKDIR /app
 COPY pyproject.toml constraints.txt ./
 COPY src ./src
 # constraints.txt pins every dependency to the versions that were tested, so a build cannot silently pick up newer ones
-RUN pip install -c constraints.txt .
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install --index-url "$PIP_INDEX_URL" --retries 10 --timeout 120 -c constraints.txt .
 
 # Test image: docker build --target test .   (also used by `docker compose --profile test run test`)
 FROM base AS test
-RUN pip install -c constraints.txt ".[dev]"
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install --index-url "$PIP_INDEX_URL" --retries 10 --timeout 120 -c constraints.txt ".[dev]"
 COPY tests ./tests
 COPY examples ./examples
 COPY skills ./skills

@@ -18,7 +18,8 @@ from .agent.skills import load_skills
 from . import providers, simcore, store
 from .auth import Ctx, get_ctx, require_admin, require_analyst
 from .routes import auth_router, orgs_router
-from .routes_data import controls_router, dashboard_router, evidence_router, scenarios_router, settings_router
+from .routes_data import (assets_router, context_router, controls_router, dashboard_router, evidence_router,
+                          scenarios_router, settings_router)
 from .engine import ENGINE_VERSION
 
 app = FastAPI(title="FAIR Studio API", version=ENGINE_VERSION)
@@ -38,6 +39,8 @@ async def require_csrf_header(request: Request, call_next):
 app.include_router(auth_router)
 app.include_router(orgs_router)
 app.include_router(settings_router)
+app.include_router(context_router)
+app.include_router(assets_router)
 app.include_router(controls_router)
 app.include_router(scenarios_router)
 app.include_router(evidence_router)
@@ -151,15 +154,36 @@ SUGGEST_CALL_SECONDS = 40
 SUGGEST_MAX_STEPS = 3
 
 
-def _scenario_prompt(d: dict) -> str:
-    """The message the agent reads: the scenario as it is now, and what to do with it."""
+def _scenario_prompt(d: dict, basis: dict | None = None) -> str:
+    """The message the agent reads: the scenario as it is now, the organisation it belongs to, and what to do."""
     def triple(key: str) -> str:
         v = d.get(key)
         return " / ".join(f"{x:g}" for x in v) if isinstance(v, list) and len(v) == 3 else "not set"
 
+    basis = basis or {}
+    org = basis.get("context") or {}
+    assets = basis.get("assets") or []
+
+    def fact(key: str) -> str:
+        return str(org.get(key) or "not recorded")
+
+    asset_lines = [f"  - {a.get('name', '')} (criticality: {a.get('criticality') or 'not set'}; "
+                   f"data held: {a.get('data_held') or 'not set'}; exposure: {a.get('exposure') or 'not set'}"
+                   + (f"; notes: {a['notes']}" if a.get("notes") else "") + ")" for a in assets]
     controls = d.get("controls") or []
     lines = [f"Scenario {d.get('code', '')}: {d.get('name', '')}".strip(),
              f"Description: {d.get('description') or 'none'}".strip(),
+             "",
+             "Organisation context:",
+             f"  sector: {fact('sector')}",
+             f"  size: {fact('size_band')}",
+             f"  countries: {fact('countries')}",
+             f"  rules and regulators that apply: {fact('regulations')}",
+             f"  what it cannot afford to lose: {fact('crown_jewels')}",
+             f"  other background: {fact('notes')}",
+             "Assets it depends on:",
+             *(asset_lines or ["  (none recorded yet)"]),
+             "",
              "Current inputs as min / likely / max:",
              f"  event frequency (tef): {triple('tef')}",
              f"  vulnerability (vuln): {triple('vuln')}",
@@ -167,9 +191,11 @@ def _scenario_prompt(d: dict) -> str:
              f"  secondary loss: {triple('secondary')}",
              "Controls: " + (", ".join(f"{c.get('code', '')} {c.get('name', '')}" for c in controls) or "none"),
              "",
-             "Task: suggest better ranges for these four inputs. Give a basis for each one, or say what data is missing. "
-             "Use tools to look for evidence before you suggest a value. Finish with a say action that explains your answer "
-             "in plain words.",
+             "Task: suggest better ranges for these four inputs. Judge each one against the organisation context and the "
+             "assets above, not from a generic example: a critical, internet-facing asset that holds regulated data carries "
+             "more risk than an internal one. Give a basis for each one, or say what data is missing. Use tools to look for "
+             "evidence before you suggest a value. If the context or the asset list is thin, say which facts to add first and "
+             "set confidence to low. Finish with a say action that explains your answer in plain words.",
              "",
              "Two tools make a formal proposal. A person must approve each one, so you never change data yourself.",
              "fair.propose_value args: {\"scenario_id\": \"" + str(d.get("id", "")) + "\", "
@@ -202,7 +228,8 @@ def ai_suggest(body: SuggestIn, ctx: Ctx = Depends(require_analyst)) -> dict:
         search_ready = False  # suggestions still work; they just cannot cite web sources
     harness = Harness(found, tools, client, {str(ctx.org_id): set(found)}, max_steps=SUGGEST_MAX_STEPS)
     try:
-        out = harness.run(Actor(ctx.user_id, str(ctx.org_id), ctx.role or "viewer"), _scenario_prompt(d))
+        out = harness.run(Actor(ctx.user_id, str(ctx.org_id), ctx.role or "viewer"),
+                          _scenario_prompt(d, store.context_basis(ctx.conn, ctx.org_id)))  # type: ignore[arg-type]
     except RuntimeError as e:
         raise HTTPException(502, str(e))
     proposals = store.propose_changes(ctx, [{"tool": c.tool, "args": c.args} for c in out.pending])
