@@ -20,7 +20,8 @@ CMD ["pytest", "-q"]
 FROM base AS runtime
 COPY skills ./skills
 COPY db/migrations ./migrations
-RUN useradd --system --uid 10001 --no-create-home app
+RUN useradd --system --uid 10001 --no-create-home app \
+    && install -d -o 10001 -g 10001 /data   # the AI settings page writes ai_settings.json here (see docker-compose.yml)
 USER app
 ENV SKILLS_DIR=/app/skills
 EXPOSE 8000

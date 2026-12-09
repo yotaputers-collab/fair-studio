@@ -17,14 +17,64 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 
 TAVILY_URL = "https://api.tavily.com"
 HTTP_TIMEOUT = 20  # seconds
 MAX_PAGE_CHARS = 20_000
 
+# The values an admin can save on the AI settings page. The same names are used in .env.
+SETTING_NAMES = ("AI_MODEL_PROVIDER", "AI_MODEL_NAME", "AI_MODEL_BASE_URL", "AI_MODEL_API_KEY",
+                 "SEARCH_PROVIDER", "TAVILY_API_KEY")
+SECRET_NAMES = ("AI_MODEL_API_KEY", "TAVILY_API_KEY")
+MODEL_PROVIDERS = ("openai", "azure-openai", "anthropic", "openrouter", "ollama", "local")
+SEARCH_PROVIDERS = ("tavily", "none")
+DEFAULT_SETTINGS_FILE = "ai_settings.json"
+
 
 class ProviderNotConfigured(RuntimeError):
     """A needed setting is missing. The message names the variable to set."""
+
+
+# ---- where the values come from --------------------------------------------------------------------------------------
+def settings_path() -> Path:
+    """The file the AI settings page writes. Set AI_SETTINGS_FILE to move it."""
+    return Path(os.environ.get("AI_SETTINGS_FILE", DEFAULT_SETTINGS_FILE)).expanduser()
+
+
+def saved_settings() -> dict:
+    """Values an admin saved on the web page. An empty value means "switched off"."""
+    try:
+        raw = json.loads(settings_path().read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {name: str(raw[name]).strip() for name in SETTING_NAMES
+            if isinstance(raw.get(name), str)}
+
+
+def current_env() -> dict:
+    """The settings in force: values saved on the web page come first, then .env (os.environ)."""
+    env = dict(os.environ)
+    env.update(saved_settings())
+    return env
+
+
+def save_settings(updates: dict) -> dict:
+    """Save the admin's values and return the settings now in force. A missing name keeps its current value."""
+    now = current_env()
+    stored = {name: updates.get(name, now.get(name, "") or "").strip() for name in SETTING_NAMES}
+    path = settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(stored, indent=2) + "\n", encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)  # only the account that runs the API can read the keys
+    except OSError:
+        pass  # Windows does not always allow this
+    os.replace(tmp, path)
+    return current_env()
 
 
 @dataclass(frozen=True)
@@ -36,7 +86,7 @@ class ModelSettings:
 
     @classmethod
     def from_env(cls, env: dict | None = None) -> "ModelSettings":
-        env = os.environ if env is None else env
+        env = current_env() if env is None else env
         return cls(
             provider=env.get("AI_MODEL_PROVIDER", "").strip().lower(),
             model=env.get("AI_MODEL_NAME", "").strip(),
@@ -68,7 +118,7 @@ class TavilySearchProvider:
 
     def __init__(self, api_key: str, base_url: str = TAVILY_URL, timeout: int = HTTP_TIMEOUT) -> None:
         if not api_key:
-            raise ProviderNotConfigured("TAVILY_API_KEY is not set: add it to .env to turn on web research")
+            raise ProviderNotConfigured("TAVILY_API_KEY is not set: add it on the AI settings page, or in .env, to turn on web research")
         self._key = api_key
         self._base = base_url.rstrip("/")
         self._timeout = timeout
@@ -121,7 +171,7 @@ def _html_to_text(html: str) -> str:
 
 def build_search_provider(env: dict | None = None):
     """The configured search provider. Raises ProviderNotConfigured when it is not set up."""
-    env = os.environ if env is None else env
+    env = current_env() if env is None else env
     name = env.get("SEARCH_PROVIDER", "tavily").strip().lower()
     if name in ("", "none"):
         raise ProviderNotConfigured("SEARCH_PROVIDER is 'none': set it to tavily to turn on web research")
@@ -134,15 +184,15 @@ def build_model():
     """The configured model client. Not written yet, so this always gives a clear error."""
     s = ModelSettings.from_env()
     if not s.ready:
-        raise ProviderNotConfigured("the AI model is not set up: set " + ", ".join(s.missing()) + " in .env")
+        raise ProviderNotConfigured("the AI model is not set up: set " + ", ".join(s.missing()) + " on the AI settings page or in .env")
     raise ProviderNotConfigured(
         f"model provider '{s.provider}' is set in .env, but no client for it is written yet"
     )
 
 
 def ai_status(env: dict | None = None) -> dict:
-    """What is set up, without any secret. Used by GET /ai/status."""
-    env = os.environ if env is None else env
+    """What is set up, without any secret. Used by GET /ai/status and the AI settings page."""
+    env = current_env() if env is None else env
     model = ModelSettings.from_env(env)
     search_name = env.get("SEARCH_PROVIDER", "tavily").strip().lower()
     search_ready = search_name == "tavily" and bool(env.get("TAVILY_API_KEY", "").strip())
@@ -150,4 +200,8 @@ def ai_status(env: dict | None = None) -> dict:
         "model": model.public(),
         "search": {"provider": search_name, "api_key_set": bool(env.get("TAVILY_API_KEY", "").strip()),
                    "ready": search_ready, "missing": [] if search_ready else ["TAVILY_API_KEY"]},
+        "settings_file": str(settings_path()),
+        "saved_on_page": bool(saved_settings()),
+        "model_providers": list(MODEL_PROVIDERS),
+        "search_providers": list(SEARCH_PROVIDERS),
     }

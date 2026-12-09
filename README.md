@@ -103,7 +103,9 @@ and double-count controls; control names differ between SCN_04 and the library; 
 inputs; SCN_01 runs 1,001 iterations; results use unseeded RAND().
 
 ## Choosing the model and the web search
-You choose both in `.env`, not in the web app. After a change, run `docker compose up -d api web`.
+An admin chooses both on the **AI settings** page in the web app (sign in, then pick it in the menu). The page shows what is
+set, which setting is still missing, and it never shows a key again. Values saved there are kept in `ai_settings.json` and they
+take precedence over `.env`; the container keeps that file in the `ai_settings` volume. You can also use `.env` instead:
 
     AI_MODEL_PROVIDER=openai        # or ollama, azure-openai ... leave empty to keep AI off
     AI_MODEL_NAME=gpt-4.1-mini      # the exact model name of your provider
@@ -112,9 +114,9 @@ You choose both in `.env`, not in the web app. After a change, run `docker compo
     SEARCH_PROVIDER=tavily          # tavily is the supported web search; none turns research off
     TAVILY_API_KEY=tvly-...
 
-To see what is set, sign in and open **http://127.0.0.1:8000/ai/status**. It shows the provider names, whether a key is
-present, and which setting is still missing. It never shows a key. While `AI_MODEL_PROVIDER` is empty the AI pages stay empty and
-nothing is sent to any provider. A client for the model is not written yet; the search provider is (`providers.py`).
+To see the same status as data, sign in and open **http://127.0.0.1:8000/ai/status**. It never shows a key. While
+`AI_MODEL_PROVIDER` is empty the AI pages stay empty and nothing is sent to any provider. A client for the model is not written
+yet; the search provider is (`providers.py`).
 
 ## Automatic research
 The model finds and reads sources and extracts figures; `research.derive_three_point` does the arithmetic (min/max from reported

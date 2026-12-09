@@ -88,6 +88,19 @@ export interface EvidenceRow {
 }
 export const listEvidence = () => request<EvidenceRow[]>('GET', '/evidence');
 
+// ---- AI settings -----------------------------------------------------------------------------------------------------
+export interface AiStatus {
+  model: { provider: string; model: string; base_url: string; api_key_set: boolean; ready: boolean; missing: string[] };
+  search: { provider: string; api_key_set: boolean; ready: boolean; missing: string[] };
+  settings_file: string; saved_on_page: boolean; model_providers: string[]; search_providers: string[];
+}
+export interface AiSettingsInput {
+  model_provider: string; model_name: string; model_base_url: string; model_api_key: string | null;
+  search_provider: string; tavily_api_key: string | null;
+}
+export const getAiSettings = () => request<AiStatus>('GET', '/ai/settings');
+export const putAiSettings = (s: AiSettingsInput) => request<AiStatus>('PUT', '/ai/settings', s);
+
 // ---- AI skills -------------------------------------------------------------------------------------------------------
 export interface Skill { name: string; description: string; tools: string[] }
 export const listSkills = () => request<Skill[]>('GET', '/skills');

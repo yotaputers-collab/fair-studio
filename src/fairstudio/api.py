@@ -4,6 +4,7 @@ which a web page on another site cannot add (cross-site request protection)."""
 from __future__ import annotations
 
 import os
+import re
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -12,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from .agent.skills import load_skills
 from . import providers, simcore
-from .auth import Ctx, get_ctx, require_analyst
+from .auth import Ctx, get_ctx, require_admin, require_analyst
 from .routes import auth_router, orgs_router
 from .routes_data import controls_router, dashboard_router, evidence_router, scenarios_router, settings_router
 from .engine import ENGINE_VERSION
@@ -90,7 +91,50 @@ def health_db() -> dict:
 
 @app.get("/ai/status")
 def ai_status(ctx: Ctx = Depends(get_ctx)) -> dict:
-    """Which model and search provider are set in .env. No secret is returned."""
+    """Which model and search provider are set. No secret is returned."""
+    return providers.ai_status()
+
+
+class AiSettingsIn(BaseModel):
+    """One save from the AI settings page. A key left out (null) keeps its saved value; "" removes it."""
+    model_provider: str = Field("", max_length=40)
+    model_name: str = Field("", max_length=120)
+    model_base_url: str = Field("", max_length=300)
+    model_api_key: str | None = Field(None, max_length=500)
+    search_provider: str = Field("", max_length=40)
+    tavily_api_key: str | None = Field(None, max_length=500)
+
+
+@app.get("/ai/settings")
+def get_ai_settings(ctx: Ctx = Depends(require_admin)) -> dict:
+    return providers.ai_status()
+
+
+@app.put("/ai/settings")
+def put_ai_settings(body: AiSettingsIn, ctx: Ctx = Depends(require_admin)) -> dict:
+    """Save the AI settings from the web page. Only an admin can do this. No secret is echoed back."""
+    provider = body.model_provider.strip().lower()
+    if provider and provider not in providers.MODEL_PROVIDERS:
+        raise HTTPException(422, "Unknown model provider: use " + ", ".join(providers.MODEL_PROVIDERS))
+    search = body.search_provider.strip().lower() or "tavily"
+    if search not in providers.SEARCH_PROVIDERS:
+        raise HTTPException(422, "Unknown search provider: use tavily or none")
+    for label, value in (("The model name", body.model_name), ("The base URL", body.model_base_url)):
+        if re.search(r"\s", value.strip()):
+            raise HTTPException(422, f"{label} must not contain spaces")
+    updates = {"AI_MODEL_PROVIDER": provider, "AI_MODEL_NAME": body.model_name.strip(),
+               "AI_MODEL_BASE_URL": body.model_base_url.strip(), "SEARCH_PROVIDER": search}
+    if body.model_api_key is not None:
+        updates["AI_MODEL_API_KEY"] = body.model_api_key
+    if body.tavily_api_key is not None:
+        updates["TAVILY_API_KEY"] = body.tavily_api_key
+    for name in providers.SECRET_NAMES:
+        if name in updates and ("\n" in updates[name] or "\r" in updates[name]):
+            raise HTTPException(422, "A key must be one line")
+    try:
+        providers.save_settings({k: v.strip() for k, v in updates.items()})
+    except OSError:
+        raise HTTPException(500, "cannot write the settings file; ask the administrator to check the folder permissions")
     return providers.ai_status()
 
 
