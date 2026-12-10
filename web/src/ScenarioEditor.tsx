@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ApiError, AuthError, createControl, createScenario, getRun, getScenario, getSettings, listControls, listRuns, runScenario, saveScenario } from './api';
+import AiSuggestPanel from './AiSuggestPanel';
 import { Card, ErrorText, RangeShape, Results } from './components';
 import { reductionsFor } from './controls';
 import { EXAMPLE_CONTROLS, EXAMPLE_SCENARIO, STATUS_LABEL } from './example';
@@ -33,10 +34,11 @@ function draftFrom(d: ScenarioDetail): EditorDraft {
 }
 
 export interface EditorProps {
-  scenarioId: string | null; canEdit: boolean; roleLabel: string; onBack: () => void; onSessionEnded: () => void; goLibrary: () => void;
+  scenarioId: string | null; canEdit: boolean; roleLabel: string; onBack: () => void; onSessionEnded: () => void;
+  goLibrary: () => void; goProposals?: () => void;
 }
 
-export default function ScenarioEditor({ scenarioId, canEdit, roleLabel, onBack, onSessionEnded, goLibrary }: EditorProps) {
+export default function ScenarioEditor({ scenarioId, canEdit, roleLabel, onBack, onSessionEnded, goLibrary, goProposals }: EditorProps) {
   const [id, setId] = useState<string | null>(scenarioId);
   const [loading, setLoading] = useState(true);
   const [library, setLibrary] = useState<Control[]>([]);
@@ -208,6 +210,13 @@ export default function ScenarioEditor({ scenarioId, canEdit, roleLabel, onBack,
           <Card>
             <h2>How big, how often?</h2>
             <p className="mu">For each item give a low, a most likely and a high value. Best guesses are fine; better evidence comes later.</p>
+            {id ? (
+              <AiSuggestPanel scenarioId={id} focus="inputs" canEdit={canEdit} onSessionEnded={onSessionEnded} goProposals={goProposals}
+                title="Ask the AI for these values"
+                intro="The AI reads your organisation context, your assets and this scenario, then suggests a range for the event frequency, the vulnerability, the loss each time and the knock-on loss. It shows its basis for each one. A person approves every value before it is used." />
+            ) : (
+              <p className="note">Save this scenario first. The AI needs the saved scenario before it can suggest values.</p>
+            )}
             {FACTORS.map((f) => {
               const parse = f.kind === 'count' ? parseNumber : f.kind === 'percent' ? parsePercent : parseAmount;
               const nums = draft[f.key].map(parse) as Triple<number | null>;
@@ -236,6 +245,12 @@ export default function ScenarioEditor({ scenarioId, canEdit, roleLabel, onBack,
         {step === 2 && (
           <Card>
             <h2>What protects you today?</h2>
+            {id && (
+              <AiSuggestPanel scenarioId={id} focus="controls" canEdit={canEdit} onSessionEnded={onSessionEnded} goProposals={goProposals}
+                title="Ask the AI for controls"
+                intro="The AI picks NIST SP 800-53 controls that fit this scenario and your organisation, and suggests how much risk each one removes. A person approves each control before it joins your library."
+                button="Suggest NIST controls" />
+            )}
             <p className="mu">Tick the controls from your library that reduce this risk. A control&apos;s status is the same in every scenario: change it in the control library.
               Its effect can differ by scenario: leave an effect blank to use the library value, or type your own.</p>
             {shown.length === 0 && (

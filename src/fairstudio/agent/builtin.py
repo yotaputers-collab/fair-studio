@@ -19,6 +19,10 @@ def default_registry(apply_input_change=lambda actor, **kw: kw, *, include_write
     if include_writes:
         reg.register(Tool("fair.propose_value", apply_input_change, writes=True,
                           description="Set a scenario input after approval"))
+        reg.register(Tool("control.propose_add", apply_input_change, writes=True,
+                          description="Add a control to the library after approval"))
+        reg.register(Tool("control.propose_change", apply_input_change, writes=True,
+                          description="Change a control's effect after approval"))
     return reg
 
 
@@ -38,9 +42,18 @@ def research_registry(provider, apply_evidence_add=lambda actor, **kw: kw, reg: 
         """Search the web. 'q' is accepted as well, because some models name the argument q."""
         return provider.search(query or q)
 
+    def fetch(actor: Actor, url: str = "", q: str = "", query: str = "") -> dict:
+        """Read one web page. A model sometimes sends a search phrase instead of a link: say so plainly."""
+        target = (url or "").strip()
+        if not target.startswith(("http://", "https://")):
+            asked = (q or query).strip()
+            return {"error": "research.fetch needs a full link that starts with http:// or https://"
+                             + (f": use research.search for the phrase {asked!r} and then fetch a link from the results"
+                                if asked else "")}
+        return provider.fetch(target)
+
     reg.register(Tool("research.search", search, untrusted_output=True, description="Search the web"))
-    reg.register(Tool("research.fetch", lambda actor, url: provider.fetch(url), untrusted_output=True,
-                      description="Read a web page"))
+    reg.register(Tool("research.fetch", fetch, untrusted_output=True, description="Read a web page"))
     reg.register(Tool("research.derive_estimate", derive, description="Derive a three-point range from data points"))
     if include_writes:
         reg.register(Tool("evidence.propose_add", apply_evidence_add, writes=True,

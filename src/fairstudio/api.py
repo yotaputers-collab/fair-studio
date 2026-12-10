@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from .agent.builtin import default_registry, research_registry
 from .agent.harness import Actor, Harness
 from .agent.skills import load_skills
-from . import providers, simcore, store
+from . import nist, providers, simcore, store
 from .auth import Ctx, get_ctx, require_admin, require_analyst
 from .routes import auth_router, orgs_router
 from .routes_data import (assets_router, context_router, controls_router, dashboard_router, evidence_router,
@@ -146,6 +146,9 @@ def put_ai_settings(body: AiSettingsIn, ctx: Ctx = Depends(require_admin)) -> di
 
 class SuggestIn(BaseModel):
     scenario_id: str = Field(min_length=1, max_length=64)
+    # inputs: the four risk ranges. controls: which NIST controls to add. control_effect: the effect of one control.
+    focus: Literal["inputs", "controls", "control_effect"] = "inputs"
+    control_id: str | None = Field(default=None, max_length=64)
 
 
 # A suggestion run must end well before the 120 s web proxy timeout, so the page gets a real error, not a cut-off.
@@ -207,12 +210,123 @@ def _scenario_prompt(d: dict, basis: dict | None = None) -> str:
     return "\n".join(lines)
 
 
+def _pct(value: object) -> str:
+    try:
+        return f"{float(value):.0%}"  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return "not set"
+
+
+def _org_block(basis: dict) -> list[str]:
+    """The organisation facts the model must judge against. Shared by every suggestion prompt."""
+    org = basis.get("context") or {}
+    assets = basis.get("assets") or []
+
+    def fact(key: str) -> str:
+        return str(org.get(key) or "not recorded")
+
+    asset_lines = [f"  - {a.get('name', '')} (criticality: {a.get('criticality') or 'not set'}; "
+                   f"data held: {a.get('data_held') or 'not set'}; exposure: {a.get('exposure') or 'not set'}"
+                   + (f"; notes: {a['notes']}" if a.get("notes") else "") + ")" for a in assets]
+    return ["Organisation context:",
+            f"  sector: {fact('sector')}",
+            f"  size: {fact('size_band')}",
+            f"  countries: {fact('countries')}",
+            f"  rules and regulators that apply: {fact('regulations')}",
+            f"  what it cannot afford to lose: {fact('crown_jewels')}",
+            f"  other background: {fact('notes')}",
+            "Assets it depends on:",
+            *(asset_lines or ["  (none recorded yet)"])]
+
+
+def _controls_prompt(d: dict, basis: dict) -> str:
+    """Ask for NIST controls worth adding, with an effect for this organisation and this scenario."""
+    existing = d.get("controls") or []
+    have = ", ".join(f"{c.get('code', '')} {c.get('name', '')}".strip() for c in existing) or "none"
+    short = nist.pick(f"{d.get('name', '')} {d.get('description', '')} {d.get('name', '')}", 8)
+    rows = [f"  - {c['id']} {c['name']} ({c['family']}): starting effect fewer attempts {_pct(c['tef_red'])}, "
+            f"fewer successes {_pct(c['vuln_red'])}, smaller loss {_pct(c['lm_red'])}. {c['why']}" for c in short]
+    return "\n".join([
+        f"Scenario {d.get('code', '')}: {d.get('name', '')}".strip(),
+        f"Description: {d.get('description') or 'none'}".strip(),
+        "",
+        *_org_block(basis),
+        "",
+        f"Controls already in the library: {have}",
+        "",
+        "NIST SP 800-53 Rev 5 controls that often fit this kind of scenario (effect is the share of risk removed):",
+        *rows,
+        "",
+        "Task: choose at most three controls from this list that this organisation most needs for this scenario, and "
+        "that it does not already have. Set the effect from the organisation context and the assets above, not from "
+        "the starting effect alone: give a larger effect only when the context supports it. Give one short reason for "
+        "each one. If the context or the asset list is thin, say which facts to add first and set confidence to low. "
+        "A person approves each proposal, so you never change data yourself. Finish with a say action that explains "
+        "your answer in plain words.",
+        "",
+        "control.propose_add args: {\"code\": \"IA-2\", \"name\": \"<control name>\", \"description\": "
+        "\"<one line>\", \"tef_red\": 0.0, \"vuln_red\": 0.4, \"lm_red\": 0.1, \"reason\": \"<one line>\"}. "
+        "The three values are shares between 0 and 1.",
+    ])
+
+
+def _control_effect_prompt(d: dict, basis: dict, control: dict) -> str:
+    """Ask for better risk-reduction values for one control that already exists."""
+    return "\n".join([
+        f"Control {control.get('code', '')}: {control.get('name', '')} (status {control.get('status', '')})".strip(),
+        f"Description: {control.get('description') or 'none'}",
+        f"Effect used today: fewer attempts {_pct(control.get('tef_red'))}, fewer successes "
+        f"{_pct(control.get('vuln_red'))}, smaller loss {_pct(control.get('lm_red'))}.",
+        f"Used in {control.get('used_in', 0)} scenario(s).",
+        "",
+        f"Scenario {d.get('code', '')}: {d.get('name', '')}".strip(),
+        f"Description: {d.get('description') or 'none'}".strip(),
+        "",
+        *_org_block(basis),
+        "",
+        "Task: suggest the effect of this control for this organisation, as three shares between 0 and 1: how much "
+        "of the event frequency, of the vulnerability and of the loss the control removes when it works. Judge from "
+        "the organisation context and the assets above, and from what this control actually does. Do not copy a "
+        "generic figure. If the context is thin, say which facts to add first and set confidence to low. Use tools to "
+        "look for evidence before you propose a value. A person approves the change, so you never change data "
+        "yourself. Finish with a say action that explains your answer in plain words.",
+        "",
+        "control.propose_change args: {\"control_id\": \"" + str(control.get("id", "")) + "\", "
+        "\"tef_red\": 0.1, \"vuln_red\": 0.4, \"lm_red\": 0.1, \"reason\": \"<one line>\"}",
+    ])
+
+
+@app.get("/ai/nist-controls")
+def nist_controls(scenario_id: str | None = None, ctx: Ctx = Depends(get_ctx)) -> list[dict]:
+    """A short list of NIST controls that fit one scenario, or the first controls of the catalogue."""
+    text = ""
+    if scenario_id:
+        d = store.detail(ctx.conn, ctx.org_id, scenario_id)  # type: ignore[arg-type]
+        if d:
+            text = f"{d.get('name', '')} {d.get('description', '')}"
+    return nist.pick(text, 8)
+
+
 @app.post("/ai/suggest")
 def ai_suggest(body: SuggestIn, ctx: Ctx = Depends(require_analyst)) -> dict:
     """Run the agent on one scenario and return its suggestions, with the basis for each one."""
     d = store.detail(ctx.conn, ctx.org_id, body.scenario_id)  # type: ignore[arg-type]
     if not d:
         raise HTTPException(404, "Scenario not found")
+    basis = store.context_basis(ctx.conn, ctx.org_id)  # type: ignore[arg-type]
+    control = None
+    if body.focus == "control_effect":
+        if not body.control_id:
+            raise HTTPException(422, "Choose a control first.")
+        control = store.get_control(ctx.conn, ctx.org_id, body.control_id)  # type: ignore[arg-type]
+        if not control:
+            raise HTTPException(404, "Control not found")
+    if body.focus == "controls":
+        prompt = _controls_prompt(d, basis)
+    elif body.focus == "control_effect" and control:
+        prompt = _control_effect_prompt(d, basis, control)
+    else:
+        prompt = _scenario_prompt(d, basis)
     try:
         client = providers.build_model(timeout=SUGGEST_CALL_SECONDS,
                                        deadline=time.monotonic() + SUGGEST_BUDGET_SECONDS)
@@ -228,8 +342,7 @@ def ai_suggest(body: SuggestIn, ctx: Ctx = Depends(require_analyst)) -> dict:
         search_ready = False  # suggestions still work; they just cannot cite web sources
     harness = Harness(found, tools, client, {str(ctx.org_id): set(found)}, max_steps=SUGGEST_MAX_STEPS)
     try:
-        out = harness.run(Actor(ctx.user_id, str(ctx.org_id), ctx.role or "viewer"),
-                          _scenario_prompt(d, store.context_basis(ctx.conn, ctx.org_id)))  # type: ignore[arg-type]
+        out = harness.run(Actor(ctx.user_id, str(ctx.org_id), ctx.role or "viewer"), prompt)  # type: ignore[arg-type]
     except RuntimeError as e:
         raise HTTPException(502, str(e))
     proposals = store.propose_changes(ctx, [{"tool": c.tool, "args": c.args} for c in out.pending])

@@ -87,9 +87,10 @@ export default function App() {
         {notice && <div role="alert" className="err block">{notice}</div>}
         {page === 'dashboard' && <Dashboard canEdit={canEdit} onSessionEnded={signedOut} goLibrary={() => go('library')} goScenarios={() => go('scenarios')}
           onOpen={(id) => { setTarget(id); setPage('scenarios'); }} />}
-        {page === 'scenarios' && <Scenarios key={target ?? 'list'} initialOpen={target} canEdit={canEdit} roleLabel={ROLE_LABEL[role]} onSessionEnded={signedOut} goLibrary={() => go('library')} />}
+        {page === 'scenarios' && <Scenarios key={target ?? 'list'} initialOpen={target} canEdit={canEdit} roleLabel={ROLE_LABEL[role]} onSessionEnded={signedOut}
+          goLibrary={() => go('library')} goProposals={() => go('proposals')} />}
         {page === 'context' && <ContextAssetsPage canEdit={canEdit} onSessionEnded={signedOut} />}
-        {page === 'library' && <ControlLibrary canEdit={canEdit} onSessionEnded={signedOut} />}
+        {page === 'library' && <ControlLibrary canEdit={canEdit} onSessionEnded={signedOut} goProposals={() => go('proposals')} />}
         {page === 'register' && <RiskRegister canEdit={canEdit} role={role} onSessionEnded={signedOut}
           onOpen={(id) => { setTarget(id); setPage('scenarios'); }} />}
         {page === 'evidence' && <EvidenceLibraryPage onSessionEnded={signedOut} />}

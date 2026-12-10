@@ -485,7 +485,7 @@ def dashboard(conn: psycopg.Connection, org_id: str, include_drafts: bool | None
 
 # ---- AI-proposed changes -------------------------------------------------------------------------------------------
 # The AI never writes data. It proposes a change here; a person with the analyst or admin role approves or rejects it.
-CHANGE_TOOLS = ("fair.propose_value", "evidence.propose_add")
+CHANGE_TOOLS = ("fair.propose_value", "evidence.propose_add", "control.propose_add", "control.propose_change")
 EVIDENCE_TYPES = ("public_report", "regulator", "standard", "your_data", "expert_estimate")
 RELIABILITY = ("high", "medium", "low")
 
@@ -602,6 +602,41 @@ def _apply_evidence_add(ctx: Ctx, args: dict) -> dict:
     return {"evidence_id": str(row["id"]), "title": title, "url": url}
 
 
+def _fraction(args: dict, key: str, default: float = 0.0) -> float:
+    try:
+        return min(max(float(args.get(key, default) or 0), 0.0), 1.0)
+    except (TypeError, ValueError):
+        raise HTTPException(422, f"The proposed value for {key} must be a number between 0 and 1.")
+
+
+def _apply_control_add(ctx: Ctx, args: dict) -> dict:
+    """Add one control from the AI's proposal. The new control starts as not implemented."""
+    code = str(args.get("code", "")).strip()[:40]
+    name = str(args.get("name", "")).strip()[:200]
+    if not code or not name:
+        raise HTTPException(422, "The proposed control needs a code and a name.")
+    out = create_control(ctx, {"code": code, "name": name,
+                               "description": str(args.get("description", "")).strip()[:1000],
+                               "status": "not_implemented", "tef_red": _fraction(args, "tef_red"),
+                               "vuln_red": _fraction(args, "vuln_red"), "lm_red": _fraction(args, "lm_red"),
+                               "coverage": None, "cost": None})
+    return {"control_id": out["id"], "code": out["code"], "name": out["name"]}
+
+
+def _apply_control_change(ctx: Ctx, args: dict) -> dict:
+    """Change the effect of one control that already exists in the library."""
+    cid = str(args.get("control_id", "")).strip()
+    cur = get_control(ctx.conn, ctx.org_id, cid)  # type: ignore[arg-type]
+    if not cur:
+        raise HTTPException(422, "The control in this proposal no longer exists.")
+    patch = {k: _fraction(args, k) for k in ("tef_red", "vuln_red", "lm_red") if k in args}
+    if not patch:
+        raise HTTPException(422, "The proposal names no new effect.")
+    out = update_control(ctx, cid, patch)
+    return {"control_id": cid, "code": out["code"], "name": out["name"],
+            "tef_red": out["tef_red"], "vuln_red": out["vuln_red"], "lm_red": out["lm_red"]}
+
+
 def decide_ai_change(ctx: Ctx, change_id: int, approve: bool) -> dict:
     """A person approves or rejects one proposal. An approved change is applied here, once."""
     row = ctx.conn.execute("SELECT id, tool, args, status FROM ai_changes WHERE id = %s AND org_id = %s FOR UPDATE",
@@ -617,6 +652,10 @@ def decide_ai_change(ctx: Ctx, change_id: int, approve: bool) -> dict:
             result = _apply_input_change(ctx, args)
         elif row["tool"] == "evidence.propose_add":
             result = _apply_evidence_add(ctx, args)
+        elif row["tool"] == "control.propose_add":
+            result = _apply_control_add(ctx, args)
+        elif row["tool"] == "control.propose_change":
+            result = _apply_control_change(ctx, args)
         else:
             raise HTTPException(422, "This proposal uses a tool this app cannot apply. Reject it.")
     ctx.conn.execute("""UPDATE ai_changes SET status = %s, decided_by = %s, decided_at = now(), result = %s

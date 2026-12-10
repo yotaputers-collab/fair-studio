@@ -15,6 +15,11 @@ function num(v: unknown): string {
   return n < 1 ? n.toFixed(3) : n.toLocaleString();
 }
 
+function pct(value: unknown): string {
+  const n = Number(value);
+  return Number.isFinite(n) ? `${Math.round(n * 100)}%` : 'not set';
+}
+
 function range(value: unknown): string {
   return Array.isArray(value) && value.length === 3 ? value.map(num).join(' / ') : String(value ?? '');
 }
@@ -27,6 +32,18 @@ function head(c: AiChange): { what: string; detail: string } {
     return {
       what: `Change ${c.scenario_code || 'a scenario'}: ${FACTOR_LABEL[factor] ?? factor}`,
       detail: `New range (min / likely / max): ${range(a.value)}${conf}`,
+    };
+  }
+  if (c.tool === 'control.propose_add') {
+    return {
+      what: `Add a control: ${String(a.code ?? '')} ${String(a.name ?? '')}`.trim(),
+      detail: `Effect: fewer attempts ${pct(a.tef_red)}, fewer successes ${pct(a.vuln_red)}, smaller loss ${pct(a.lm_red)}`,
+    };
+  }
+  if (c.tool === 'control.propose_change') {
+    return {
+      what: `Change the effect of a control`,
+      detail: `New effect: fewer attempts ${pct(a.tef_red)}, fewer successes ${pct(a.vuln_red)}, smaller loss ${pct(a.lm_red)}`,
     };
   }
   if (c.tool === 'evidence.propose_add') {

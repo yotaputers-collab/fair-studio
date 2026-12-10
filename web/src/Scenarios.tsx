@@ -5,10 +5,13 @@ import { naira } from './format';
 import ScenarioEditor from './ScenarioEditor';
 import type { ScenarioRow } from './types';
 
-interface Props { canEdit: boolean; roleLabel: string; initialOpen?: string | null; onSessionEnded: () => void; goLibrary: () => void }
+interface Props {
+  canEdit: boolean; roleLabel: string; initialOpen?: string | null; onSessionEnded: () => void;
+  goLibrary: () => void; goProposals?: () => void;
+}
 type View = { kind: 'list' } | { kind: 'edit'; id: string | null; key: number };
 
-export default function Scenarios({ canEdit, roleLabel, initialOpen, onSessionEnded, goLibrary }: Props) {
+export default function Scenarios({ canEdit, roleLabel, initialOpen, onSessionEnded, goLibrary, goProposals }: Props) {
   const [view, setView] = useState<View>(initialOpen ? { kind: 'edit', id: initialOpen, key: 0 } : { kind: 'list' });
   const [rows, setRows] = useState<ScenarioRow[] | null>(null);
   const [showArchived, setShowArchived] = useState(false);
@@ -31,7 +34,7 @@ export default function Scenarios({ canEdit, roleLabel, initialOpen, onSessionEn
 
   if (view.kind === 'edit') {
     return <ScenarioEditor key={view.key} scenarioId={view.id} canEdit={canEdit} roleLabel={roleLabel} goLibrary={goLibrary}
-      onSessionEnded={onSessionEnded} onBack={() => setView({ kind: 'list' })} />;
+      onSessionEnded={onSessionEnded} goProposals={goProposals} onBack={() => setView({ kind: 'list' })} />;
   }
   return (
     <>

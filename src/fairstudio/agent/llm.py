@@ -206,19 +206,23 @@ class HttpLLM:
         return parse_actions(text)
 
 
+# Shown when the model's reply cannot be read. A person must never see the raw reply text.
+UNREADABLE_REPLY = ("The AI sent a reply this app cannot read. Please try again. "
+                    "If it keeps happening, choose another model on the AI settings page.")
+
+
 def parse_actions(text: str) -> list[Action]:
     """Read the model's JSON reply. Anything that is not a valid action is skipped, never guessed."""
     body = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.MULTILINE).strip()
-    start, end = body.find("{"), body.rfind("}")
-    if start < 0 or end <= start:
-        return [Say(body or "The model sent no answer.")]
-    try:
-        doc = json.loads(body[start:end + 1])
-    except ValueError:
-        return [Say(body)]
-    raw = doc.get("actions") if isinstance(doc, dict) else None
-    if not isinstance(raw, list):
-        return [Say(body)]
+    doc = _read_json(body)
+    if isinstance(doc, dict) and isinstance(doc.get("actions"), list):
+        raw = doc["actions"]
+    elif isinstance(doc, dict) and doc.get("type"):
+        raw = [doc]  # the model sent one action on its own, without the wrapper object
+    elif isinstance(doc, list):
+        raw = doc
+    else:
+        return [Say(UNREADABLE_REPLY)]
     out: list[Action] = []
     for a in raw:
         if not isinstance(a, dict):
@@ -240,7 +244,23 @@ def parse_actions(text: str) -> list[Action]:
             out.append(Suggestion(str(a.get("kind") or "input_range"), str(a["target"]), a.get("value"),
                                   str(a.get("confidence", "low")).lower(), basis,
                                   [str(g) for g in gaps] if isinstance(gaps, list) else []))
-    return out
+    return out or [Say(UNREADABLE_REPLY)]
+
+
+def _read_json(body: str) -> Any:
+    """The first JSON object or list in the reply, or None when there is none."""
+    start, end = body.find("{"), body.rfind("}")
+    candidates = [body[start:end + 1]] if 0 <= start < end else []
+    if body.startswith("["):
+        candidates.append(body)
+    else:
+        candidates.append(body)
+    for c in candidates:
+        try:
+            return json.loads(c)
+        except ValueError:
+            continue
+    return None
 
 
 class ScriptedLLM:

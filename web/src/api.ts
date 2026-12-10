@@ -140,8 +140,17 @@ export interface AiSuggestResult {
   messages: string[]; suggestions: AiSuggestion[]; rejected: { target: string; reason: string }[];
   pending: AiChange[]; denied: { tool: string; reason: string }[]; search_ready: boolean;
 }
-export const suggestInputs = (scenarioId: string) =>
-  request<AiSuggestResult>('POST', '/ai/suggest', { scenario_id: scenarioId });
+/** inputs: the four risk ranges. controls: NIST controls to add. control_effect: the effect of one control. */
+export type SuggestFocus = 'inputs' | 'controls' | 'control_effect';
+export const suggestInputs = (scenarioId: string, focus: SuggestFocus = 'inputs', controlId?: string) =>
+  request<AiSuggestResult>('POST', '/ai/suggest', { scenario_id: scenarioId, focus, control_id: controlId ?? null });
+
+// ---- NIST control catalogue ------------------------------------------------------------------------------------------
+export interface NistControl {
+  id: string; name: string; family: string; tef_red: number; vuln_red: number; lm_red: number; why: string;
+}
+export const listNistControls = (scenarioId?: string) =>
+  request<NistControl[]>('GET', `/ai/nist-controls${scenarioId ? `?scenario_id=${encodeURIComponent(scenarioId)}` : ''}`);
 
 // ---- AI proposals -----------------------------------------------------------------------------------------------------
 export const listAiChanges = (status?: 'pending' | 'approved' | 'rejected') =>
