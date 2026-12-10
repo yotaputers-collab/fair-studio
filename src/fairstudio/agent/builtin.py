@@ -34,8 +34,11 @@ def research_registry(provider, apply_evidence_add=lambda actor, **kw: kw, reg: 
         return {"status": d.status, "range": None if d.range is None else [d.range.min, d.range.likely, d.range.max],
                 "confidence": d.confidence, "gaps": d.gaps, "method": d.method}
 
-    reg.register(Tool("research.search", lambda actor, query: provider.search(query), untrusted_output=True,
-                      description="Search the web"))
+    def search(actor: Actor, query: str = "", q: str = "") -> list[dict]:
+        """Search the web. 'q' is accepted as well, because some models name the argument q."""
+        return provider.search(query or q)
+
+    reg.register(Tool("research.search", search, untrusted_output=True, description="Search the web"))
     reg.register(Tool("research.fetch", lambda actor, url: provider.fetch(url), untrusted_output=True,
                       description="Read a web page"))
     reg.register(Tool("research.derive_estimate", derive, description="Derive a three-point range from data points"))

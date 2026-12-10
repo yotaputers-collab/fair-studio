@@ -131,7 +131,14 @@ class Harness:
             self._log(actor, "change_proposed", change_id=ch.id, tool=call.tool)
             history.append({"role": "tool", "content": f"change {ch.id} is waiting for approval"})
         else:
-            out = tool.fn(actor, **call.args)
+            # A model can send wrong argument names. That must not crash the whole run: report it and go on.
+            try:
+                out = tool.fn(actor, **call.args)
+            except TypeError as e:
+                reason = f"wrong arguments for {call.tool}: {e}"
+                res.denied.append((call.tool, reason)); self._log(actor, "tool_failed", tool=call.tool, reason=reason)
+                history.append({"role": "system", "content": f"tool failed: {reason}. Use the argument names in the skill."})
+                return
             self._log(actor, "tool_run", tool=call.tool)
             history.append({"role": "tool", "content": out, "untrusted": tool.untrusted_output})
 
