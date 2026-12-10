@@ -143,7 +143,8 @@ class HttpLLM:
             return {"role": "user", "content": f"{label}\n{text}"}
         return {"role": role if role in ("user", "assistant") else "user", "content": text}
 
-    def _post(self, body: dict) -> str:
+    def _post(self, body: dict) -> tuple[str, str]:
+        """Send one chat request. Returns the reply text and the provider's stop reason."""
         req = urllib.request.Request(self._ep.url, data=json.dumps(body).encode(), method="POST",
                                      headers={"Content-Type": "application/json", **self._ep.headers})
         timeout = self._call_timeout()
@@ -163,22 +164,44 @@ class HttpLLM:
             raise RuntimeError("the model provider sent a reply that is not JSON") from None
         if self._ep.style == "anthropic":
             blocks = out.get("content") or []
-            return "".join(b.get("text", "") for b in blocks if isinstance(b, dict))
+            text = "".join(b.get("text", "") for b in blocks if isinstance(b, dict))
+            return text, str(out.get("stop_reason") or "")
         choices = out.get("choices") or []
         if not choices:
             raise RuntimeError("the model provider sent an empty reply")
-        return (choices[0].get("message") or {}).get("content") or ""
+        content = (choices[0].get("message") or {}).get("content")
+        if isinstance(content, list):  # some providers send content as parts
+            content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
+        return (content or ""), str(choices[0].get("finish_reason") or "")
 
     # -- step --------------------------------------------------------------------
     def step(self, history: list[dict], skills: list[dict]) -> list[Action]:
         msgs = [{"role": "system", "content": self._system(skills)}] + [self._wire(m) for m in history]
         if self._ep.style == "anthropic":
-            system, msgs = msgs[0]["content"], [m for m in msgs[1:] if m["role"] != "system"]
-            text = self._post({"model": self._ep.model, "system": system, "messages": msgs,
-                               "max_tokens": self._max_tokens})
-        else:
-            text = self._post({"model": self._ep.model, "messages": msgs,
-                               "max_tokens": self._max_tokens, "temperature": 0.2})
+            system = msgs[0]["content"]
+            msgs = [m for m in msgs[1:] if m["role"] != "system"]
+        text, stop, attempts = "", "", 0
+        # Some models answer with an empty message first: a thinking block eats the token limit,
+        # or the provider sends nothing at all. Ask once more before the run gives up.
+        while attempts < 2:
+            attempts += 1
+            if self._ep.style == "anthropic":
+                text, stop = self._post({"model": self._ep.model, "system": system, "messages": msgs,
+                                         "max_tokens": self._max_tokens})
+            else:
+                text, stop = self._post({"model": self._ep.model, "messages": msgs,
+                                         "max_tokens": self._max_tokens, "temperature": 0.2})
+            if text.strip():
+                break
+            msgs = msgs + [{"role": "user",
+                            "content": "Your last reply was empty. Send the one JSON object now, and nothing else."}]
+        if not text.strip():
+            why = {"length": "the model used all its output tokens before it answered, so raise the token limit or choose another model",
+                   "max_tokens": "the model used all its output tokens before it answered, so raise the token limit or choose another model",
+                   "content_filter": "the provider blocked the answer with its content filter"}.get(stop)
+            raise RuntimeError("the model sent an empty answer"
+                               + (f" (stop reason: {stop})" if stop else "")
+                               + (f": {why}" if why else "; check the model name and the AI settings"))
         history.append({"role": "assistant", "content": text})
         return parse_actions(text)
 
