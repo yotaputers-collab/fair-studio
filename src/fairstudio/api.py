@@ -459,7 +459,7 @@ class AgentAskIn(BaseModel):
     scenario_id: str | None = Field(default=None, max_length=64)
 
 
-@app.post("/agent/ask")
+@app.post("/api/agent/ask")
 def agent_ask(body: AgentAskIn, ctx: Ctx = Depends(require_analyst)) -> dict:
     """One question for the agent. It reads the organisation's facts, may propose changes for a person, and explains."""
     basis = store.context_basis(ctx.conn, ctx.org_id)  # type: ignore[arg-type]
