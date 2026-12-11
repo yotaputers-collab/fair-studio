@@ -7,13 +7,13 @@ import Scenarios from '../src/Scenarios';
 import SettingsPage from '../src/SettingsPage';
 import { control, detail, emptyDash, fullDash, mockApi, orgSettings, row } from './helpers';
 
-const ended = vi.fn(), open = vi.fn(), goS = vi.fn(), goL = vi.fn();
-beforeEach(() => { [ended, open, goS, goL].forEach((f) => f.mockReset()); });
+const ended = vi.fn(), open = vi.fn(), goS = vi.fn(), goL = vi.fn(), newS = vi.fn();
+beforeEach(() => { [ended, open, goS, goL, newS].forEach((f) => f.mockReset()); });
 afterEach(() => vi.unstubAllGlobals());
 const click = (name: string | RegExp) => userEvent.click(screen.getByRole('button', { name }));
 
 // ---- dashboard -------------------------------------------------------------------------------------------------------
-const dash = (canEdit = true) => render(<Dashboard canEdit={canEdit} onOpen={open} goScenarios={goS} goLibrary={goL} onSessionEnded={ended} />);
+const dash = (canEdit = true) => render(<Dashboard canEdit={canEdit} onOpen={open} goScenarios={goS} goLibrary={goL} onNew={newS} onSessionEnded={ended} />);
 
 it('guides a new organisation to its first steps', async () => {
   mockApi({ 'GET /api/dashboard': { body: emptyDash() } });

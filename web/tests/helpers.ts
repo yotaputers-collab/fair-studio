@@ -68,10 +68,11 @@ export const row = (over: Partial<ScenarioRow> = {}): ScenarioRow => ({
 });
 export const dashScenario = (over: Partial<DashScenario> = {}): DashScenario => ({
   id: 's1', code: 'SCN-01', name: 'Phishing attack', status: 'draft', version: 1, inherent: 1.298e9, residual: 315.5e6, effectiveness: 0.757,
-  p90: 563e6, p95: 668e6, level: 'HIGH', ...over,
+  p90: 563e6, p95: 668e6, level: 'HIGH', controls_level: 'Good', controls_note: '1 of 1 in place', ...over,
 });
 export const emptyDash = (over: Partial<Dashboard> = {}): Dashboard => ({
-  settings: orgSettings, include_drafts: true, excluded: 0, n: 10000, distribution: 'triangular', scenarios: [], portfolio: null, ...over,
+  settings: orgSettings, include_drafts: true, excluded: 0, n: 10000, distribution: 'triangular', scenarios: [], portfolio: null,
+  next_steps: [], ...over,
 });
 export const fullDash = (over: Partial<Dashboard> = {}): Dashboard => emptyDash({
   scenarios: [dashScenario(), dashScenario({ id: 's2', code: 'SCN-02', name: 'Ransomware', residual: 2.7e6, inherent: 346e6, effectiveness: 0.99, level: 'LOW' })],

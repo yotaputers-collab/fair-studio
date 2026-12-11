@@ -17,6 +17,11 @@ def orgs():
             o.execute("INSERT INTO scenarios(org_id, code, name) VALUES (%s, %s, 'x')", (org, code))
         yield str(a), str(b)
         o.execute("DELETE FROM audit_log WHERE org_id IN (%s, %s)", (a, b))
+        o.execute("DELETE FROM risk_candidates WHERE org_id IN (%s, %s)", (a, b))
+        o.execute("DELETE FROM scenario_control_evidence WHERE org_id IN (%s, %s)", (a, b))
+        o.execute("DELETE FROM control_suggestions WHERE org_id IN (%s, %s)", (a, b))
+        o.execute("DELETE FROM evidence WHERE org_id IN (%s, %s)", (a, b))
+        o.execute("DELETE FROM controls WHERE org_id IN (%s, %s)", (a, b))
         o.execute("DELETE FROM scenarios WHERE org_id IN (%s, %s)", (a, b))
         o.execute("DELETE FROM organisations WHERE id IN (%s, %s)", (a, b))
 
@@ -65,6 +70,25 @@ def test_audit_log_is_append_only_for_the_app_role(orgs):
         c.rollback()
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             c.execute("DELETE FROM audit_log")
+
+
+def test_new_tables_are_tenant_scoped(orgs):
+    """The tables added in migrations 007 and 008 use the same tenant rule as the older tables."""
+    a, b = orgs
+    with psycopg.connect(OWNER) as o:
+        scn = o.execute("SELECT id FROM scenarios WHERE org_id = %s", (a,)).fetchone()[0]
+        ctl = o.execute("INSERT INTO controls(org_id, code, name) VALUES (%s, 'RLS-C', 'x') RETURNING id", (a,)).fetchone()[0]
+        ev = o.execute("INSERT INTO evidence(org_id, title) VALUES (%s, 'RLS source') RETURNING id", (a,)).fetchone()[0]
+        o.execute("INSERT INTO scenario_control_evidence(org_id, scenario_id, control_id, evidence_id) VALUES (%s, %s, %s, %s)", (a, scn, ctl, ev))
+        o.execute("""INSERT INTO control_suggestions(org_id, scenario_id, version, control_id, tef_red, vuln_red, lm_red)
+                    VALUES (%s, %s, 1, %s, 0.1, 0.2, 0.3)""", (a, scn, ctl))
+        o.execute("INSERT INTO risk_candidates(org_id, name) VALUES (%s, 'RLS risk')", (a,))
+    with psycopg.connect(APP) as c:
+        for org, expected in ((a, 1), (b, 0)):
+            c.rollback()
+            c.execute("SELECT set_config('app.org_id', %s, true)", (org,))
+            for table in ("scenario_control_evidence", "control_suggestions", "risk_candidates"):
+                assert c.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == expected, table
 
 
 def test_app_role_is_not_privileged():

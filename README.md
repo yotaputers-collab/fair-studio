@@ -25,6 +25,14 @@ Create the first organisation and its admin (asks for a password, 12+ characters
     docker compose run --rm api python -m fairstudio.admin create-org-admin --org "My Organisation" --email you@example.com --name "Your Name"
 
 Then open **http://127.0.0.1:3000** and sign in. API docs for developers: http://127.0.0.1:8000/docs.
+
+### Demo data (optional)
+Fill a demo organisation with 4 scenarios, 20 controls, 5 assets and an appetite of ₦50M:
+
+    docker compose run --rm api python -m fairstudio.seed --password-env DEMO_PASSWORD
+
+Set `DEMO_PASSWORD` first, or leave the flag out and the command asks for a password. Sign in as `demo@fairstudio.local`.
+The command is safe to repeat; it skips what is already there.
 Run all tests (including the database ones): `docker compose --profile test run --rm test`.
 
 **Upgrading from an earlier version:** just `docker compose up --build`. The `migrate` service adds what is new and keeps your data. (From the very first version with the shared access key, it also adds the sign-in tables; create your admin afterwards.) The `migrate` service recognises your

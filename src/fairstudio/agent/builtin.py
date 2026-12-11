@@ -23,6 +23,8 @@ def default_registry(apply_input_change=lambda actor, **kw: kw, *, include_write
                           description="Add a control to the library after approval"))
         reg.register(Tool("control.propose_change", apply_input_change, writes=True,
                           description="Change a control's effect after approval"))
+        reg.register(Tool("risk.propose_candidate", apply_input_change, writes=True,
+                          description="Propose one risk worth assessing, for a person to draft or dismiss"))
     return reg
 
 

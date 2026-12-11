@@ -95,7 +95,7 @@ it('switches organisation, goes back to the dashboard and shows the role there',
   const api = mockApi({ ...home, 'GET /api/auth/me': { body: two }, 'POST /api/auth/switch-org': (b) => ({ body: { ...two, org: two.orgs.find((o) => o.id === b.org_id) } }) });
   render(<App />);
   await screen.findByText('Your role: Admin');
-  await userEvent.selectOptions(screen.getByLabelText('Organisation'), 'o2');
+  await userEvent.selectOptions(screen.getByLabelText(/Switch organisation/), 'o2');
   expect(await screen.findByText('Your role: Viewer')).toBeInTheDocument();
   expect(api.calls.find((c) => c.key === 'POST /api/auth/switch-org')!.body).toEqual({ org_id: 'o2' });
   expect(screen.getByRole('button', { name: 'Org & users' })).toBeDisabled();

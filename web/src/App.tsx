@@ -6,18 +6,21 @@ import AiSettingsPage from './AiSettingsPage';
 import ChangePassword from './ChangePassword';
 import ContextAssetsPage from './ContextAssetsPage';
 import EvidenceLibraryPage from './EvidenceLibraryPage';
+import HelpPanel from './HelpPanel';
 import Login from './Login';
 import ControlLibrary from './ControlLibrary';
 import Dashboard from './Dashboard';
 import Members, { ROLE_LABEL } from './Members';
+import ReportsPage from './ReportsPage';
 import RiskRegister from './RiskRegister';
 import Scenarios from './Scenarios';
 import SettingsPage from './SettingsPage';
+import SetupImportPage from './SetupImportPage';
 import type { Me } from './types';
 
 type State = { status: 'loading' } | { status: 'out' } | { status: 'error'; message: string } | { status: 'in'; me: Me };
-type Page = 'dashboard' | 'scenarios' | 'context' | 'library' | 'register' | 'evidence' | 'agent' | 'proposals' | 'settings' | 'ai' | 'people' | 'password';
-const COMING = ['Reports', 'Help & guides'];
+type Page = 'dashboard' | 'scenarios' | 'context' | 'library' | 'register' | 'evidence' | 'agent' | 'reports' | 'help'
+  | 'setup' | 'proposals' | 'settings' | 'ai' | 'people' | 'password';
 
 export default function App() {
   const [state, setState] = useState<State>({ status: 'loading' });
@@ -58,26 +61,34 @@ export default function App() {
         <div className="logo">FAIR Studio</div>
         <div className="org">
           <small>Organisation</small>
-          {me.orgs.length > 1 ? (
-            <select aria-label="Organisation" value={me.org?.id ?? ''} onChange={(e) => changeOrg(e.target.value)}>
-              {me.orgs.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-            </select>
-          ) : <b>{me.org?.name}</b>}
+          <b>{me.org?.name}</b>
+          {me.orgs.length > 1 && (
+            <>
+              <small>Switch ({me.orgs.length} organisations)</small>
+              <select aria-label={`Switch organisation (${me.orgs.length} organisations)`} value={me.org?.id ?? ''} onChange={(e) => changeOrg(e.target.value)}>
+                {me.orgs.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+              </select>
+            </>
+          )}
           <small>Your role: {ROLE_LABEL[role]}</small>
         </div>
+        {/* Order follows the mock-ups: the everyday path first, admin tools lower down. */}
         <button className={`nv${page === 'dashboard' ? ' on' : ''}`} onClick={() => go('dashboard')}>Dashboard</button>
-        <button className={`nv${page === 'scenarios' ? ' on' : ''}`} onClick={() => go('scenarios')}>Scenarios</button>
         <button className={`nv${page === 'context' ? ' on' : ''}`} onClick={() => go('context')}>Context &amp; assets</button>
-        <button className={`nv${page === 'library' ? ' on' : ''}`} onClick={() => go('library')}>Control library</button>
+        <button className={`nv${page === 'setup' ? ' on' : ''}`} onClick={() => go('setup')} disabled={!isAdmin} title={isAdmin ? '' : 'Admins only'}>Setup &amp; import</button>
+        <button className={`nv${page === 'scenarios' ? ' on' : ''}`} onClick={() => go('scenarios')}>Scenarios</button>
         <button className={`nv${page === 'register' ? ' on' : ''}`} onClick={() => go('register')}>Risk register</button>
+        <button className={`nv${page === 'library' ? ' on' : ''}`} onClick={() => go('library')}>Control library</button>
         <button className={`nv${page === 'evidence' ? ' on' : ''}`} onClick={() => go('evidence')}>Evidence library</button>
         <button className={`nv${page === 'agent' ? ' on' : ''}`} onClick={() => go('agent')}>Agent workspace</button>
-        <button className={`nv${page === 'proposals' ? ' on' : ''}`} onClick={() => go('proposals')} disabled={!canEdit}
-          title={canEdit ? '' : 'Analysts and admins only'}>AI proposals</button>
+        <button className={`nv${page === 'reports' ? ' on' : ''}`} onClick={() => go('reports')}>Reports</button>
+        <button className={`nv${page === 'people' ? ' on' : ''}`} onClick={() => go('people')} disabled={!isAdmin} title={isAdmin ? '' : 'Admins only'}>Org &amp; users</button>
+        <button className={`nv${page === 'help' ? ' on' : ''}`} onClick={() => go('help')}>Help &amp; guides</button>
+        <div className="grp">Admin</div>
         <button className={`nv${page === 'settings' ? ' on' : ''}`} onClick={() => go('settings')} disabled={!isAdmin} title={isAdmin ? '' : 'Admins only'}>Settings</button>
         <button className={`nv${page === 'ai' ? ' on' : ''}`} onClick={() => go('ai')} disabled={!isAdmin} title={isAdmin ? '' : 'Admins only'}>AI settings</button>
-        <button className={`nv${page === 'people' ? ' on' : ''}`} onClick={() => go('people')} disabled={!isAdmin} title={isAdmin ? '' : 'Admins only'}>Org &amp; users</button>
-        {COMING.map((n) => <div key={n} className="nv" aria-disabled="true" title="Coming soon">{n}</div>)}
+        <button className={`nv${page === 'proposals' ? ' on' : ''}`} onClick={() => go('proposals')} disabled={!canEdit}
+          title={canEdit ? '' : 'Analysts and admins only'}>AI proposals</button>
         <div className="spacer" />
         <div className="who">{me.user.name || me.user.email}</div>
         <button className="nv" onClick={() => go('password')}>Change password</button>
@@ -86,6 +97,7 @@ export default function App() {
       <main key={me.org?.id}>
         {notice && <div role="alert" className="err block">{notice}</div>}
         {page === 'dashboard' && <Dashboard canEdit={canEdit} onSessionEnded={signedOut} goLibrary={() => go('library')} goScenarios={() => go('scenarios')}
+          onNew={() => { setTarget('new'); setPage('scenarios'); }}
           onOpen={(id) => { setTarget(id); setPage('scenarios'); }} />}
         {page === 'scenarios' && <Scenarios key={target ?? 'list'} initialOpen={target} canEdit={canEdit} roleLabel={ROLE_LABEL[role]} onSessionEnded={signedOut}
           goLibrary={() => go('library')} goProposals={() => go('proposals')} />}
@@ -95,6 +107,9 @@ export default function App() {
           onOpen={(id) => { setTarget(id); setPage('scenarios'); }} />}
         {page === 'evidence' && <EvidenceLibraryPage onSessionEnded={signedOut} />}
         {page === 'agent' && <AgentWorkspace canEdit={canEdit} onSessionEnded={signedOut} goProposals={() => go('proposals')} />}
+        {page === 'reports' && <ReportsPage onSessionEnded={signedOut} />}
+        {page === 'setup' && isAdmin && <SetupImportPage onSessionEnded={signedOut} goScenarios={() => go('scenarios')} />}
+        {page === 'help' && <HelpPanel onClose={() => go('dashboard')} onAgent={() => go('agent')} onSetup={() => go(isAdmin ? 'setup' : 'context')} />}
         {page === 'proposals' && canEdit && <AiProposalsPage canEdit={canEdit} onSessionEnded={signedOut} />}
         {page === 'settings' && isAdmin && <SettingsPage onSessionEnded={signedOut} />}
         {page === 'ai' && isAdmin && <AiSettingsPage onSessionEnded={signedOut} />}

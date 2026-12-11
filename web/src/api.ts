@@ -1,4 +1,4 @@
-import type { Control, Dashboard, Me, Member, OrgSettings, Role, RunRow, SavePayload, SavedRun, ScenarioDetail, ScenarioRow } from './types';
+import type { AgentTrace, Control, ControlEffect, Dashboard, Health, ImportJob, ImportJobRow, Me, Member, OrgSettings, RiskCandidate, Role, RunRow, SavePayload, SavedRun, ScenarioDetail, ScenarioRow, ScenarioSuggestion } from './types';
 
 export class ApiError extends Error {}
 /** The session has ended (or never started): the person must sign in again. */
@@ -137,6 +137,8 @@ export interface AiChange {
   decided_by: string | null; decided_at: string | null;
 }
 export interface AiSuggestResult {
+  inputs: ScenarioSuggestion[];
+  control_effects: ControlEffect[];
   messages: string[]; suggestions: AiSuggestion[]; rejected: { target: string; reason: string }[];
   pending: AiChange[]; denied: { tool: string; reason: string }[]; search_ready: boolean;
 }
@@ -144,6 +146,39 @@ export interface AiSuggestResult {
 export type SuggestFocus = 'inputs' | 'controls' | 'control_effect';
 export const suggestInputs = (scenarioId: string, focus: SuggestFocus = 'inputs', controlId?: string) =>
   request<AiSuggestResult>('POST', '/ai/suggest', { scenario_id: scenarioId, focus, control_id: controlId ?? null });
+
+// ---- control effects for one scenario ----------------------------------------------------------------------------------
+export const listControlEffects = (scenarioId: string) =>
+  request<ControlEffect[]>('GET', `/scenarios/${scenarioId}/control-effects`);
+export const acceptControlEffect = (id: number) =>
+  request<ControlEffect[]>('POST', `/ai/control-effects/${id}/accept`);
+export const rejectControlEffect = (id: number) =>
+  request<ControlEffect[]>('POST', `/ai/control-effects/${id}/reject`);
+export const attachControlEvidence = (scenarioId: string, controlId: string, evidenceId: string) =>
+  request<{ id: string; title: string; url: string | null }[]>('POST', `/scenarios/${scenarioId}/controls/${controlId}/evidence`, { evidence_id: evidenceId });
+export const detachControlEvidence = (scenarioId: string, controlId: string, evidenceId: string) =>
+  request<{ id: string; title: string; url: string | null }[]>('DELETE', `/scenarios/${scenarioId}/controls/${controlId}/evidence/${evidenceId}`);
+
+// ---- AI suggestions for the four inputs (stored, one row per factor) ---------------------------------------------------
+export const listSuggestions = (scenarioId: string) =>
+  request<ScenarioSuggestion[]>('GET', `/scenarios/${scenarioId}/suggestions`);
+export const acceptSuggestion = (id: number) =>
+  request<ScenarioSuggestion[]>('POST', `/ai/suggestions/${id}/accept`);
+export const rejectSuggestion = (id: number) =>
+  request<ScenarioSuggestion[]>('POST', `/ai/suggestions/${id}/reject`);
+/** Accept an AI-filled value as it is, without changing the numbers. */
+export const acceptAiValue = (scenarioId: string, factor: string) =>
+  request<ScenarioDetail>('POST', `/scenarios/${scenarioId}/factors/${factor}/accept`);
+
+// ---- risks the AI suggests for the register ---------------------------------------------------------------------------
+export interface RiskSuggestResult { candidates: RiskCandidate[]; messages: string[]; denied: { tool: string; reason: string }[]; search_ready: boolean }
+export const suggestRisks = () => request<RiskSuggestResult>('POST', '/ai/suggest-risks');
+export const listRiskCandidates = () => request<RiskCandidate[]>('GET', '/risk-candidates');
+export const draftRiskCandidate = (id: number) => request<ScenarioDetail>('POST', `/risk-candidates/${id}/draft`);
+export const dismissRiskCandidate = (id: number) => request<RiskCandidate>('POST', `/risk-candidates/${id}/dismiss`);
+
+// ---- health checks for one scenario -----------------------------------------------------------------------------------
+export const getHealth = (scenarioId: string) => request<Health>('GET', `/scenarios/${scenarioId}/health`);
 
 // ---- NIST control catalogue ------------------------------------------------------------------------------------------
 export interface NistControl {
@@ -161,3 +196,19 @@ export const rejectAiChange = (id: number) => request<AiChange>('POST', `/ai/cha
 // ---- AI skills -------------------------------------------------------------------------------------------------------
 export interface Skill { name: string; description: string; tools: string[] }
 export const listSkills = () => request<Skill[]>('GET', '/skills');
+
+// ---- agent workspace --------------------------------------------------------------------------------------------------
+export interface AgentAskResult {
+  messages: string[]; suggestions: AiSuggestion[]; pending: AiChange[]; trace: AgentTrace[];
+  denied: { tool: string; reason: string }[]; search_ready: boolean;
+}
+export const askAgent = (question: string, scenarioId?: string | null) =>
+  request<AgentAskResult>('POST', '/agent/ask', { question, scenario_id: scenarioId ?? null });
+
+// ---- setup and workbook import -----------------------------------------------------------------------------------------
+export const createImport = (filename: string, content_base64: string) =>
+  request<ImportJob>('POST', '/imports', { filename, content_base64 });
+export const listImports = () => request<ImportJobRow[]>('GET', '/imports');
+export const getImport = (id: number) => request<ImportJob>('GET', `/imports/${id}`);
+export const saveImportStep = (id: number, step: number) => request<ImportJob>('PATCH', `/imports/${id}`, { step });
+export const runImport = (id: number) => request<ImportJob>('POST', `/imports/${id}/import`);

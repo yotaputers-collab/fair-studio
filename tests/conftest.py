@@ -60,7 +60,11 @@ class World:
     def cleanup(self) -> None:
         like = f"%{self.tag}%"
         self.x("DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE email LIKE %s)", like)
-        for t in ("simulations", "scenario_controls", "scenario_inputs", "scenarios", "controls", "org_settings", "audit_log"):
+        # Delete leaf tables first. Several child tables point at scenarios, controls or evidence without a cascade
+        # to the organisation, so the final organisation delete would fail if any row stayed behind.
+        for t in ("simulations", "scenario_control_evidence", "control_suggestions", "ai_suggestions", "risk_candidates",
+                  "scenario_controls", "scenario_inputs", "scenarios", "evidence", "controls", "assets", "org_context",
+                  "org_skills", "reviews", "ai_changes", "org_settings", "audit_log"):
             self.x(f"DELETE FROM {t} WHERE org_id IN (SELECT id FROM organisations WHERE name LIKE %s)", like)
         self.x("DELETE FROM auth_events WHERE email LIKE %s", like)
         self.x("DELETE FROM memberships WHERE org_id IN (SELECT id FROM organisations WHERE name LIKE %s)", like)

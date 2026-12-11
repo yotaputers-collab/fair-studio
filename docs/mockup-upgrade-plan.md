@@ -55,6 +55,15 @@ Missing or different from the mock-ups:
 
 ## 4. Stages
 
+**Status, 11 December 2026:** Stage 0 and Stages 2 to 9 are built. Stage 1 (the 6-step wizard shell in the editor)
+remains open; the setup wizard and import from Stage 8 are a separate page. Stage 8 added migration 009
+(`import_jobs`, `import_rows`). Stage 9 added the Reports page and the Help slide-over; it needs no migration. Stage 3
+added migration 007 (`control_suggestions`, `scenario_control_evidence`, `scenario_controls.origin`). Stage 5 added
+migration 008 (`risk_candidates`). Stage 1 (the 6-step wizard) is still open, so the Estimate and Controls steps live
+in the existing editor. The editor now has 5 steps: Scenario, Estimate, Controls, Results, Review. Stage 7 added
+`POST /agent/ask`, two read tools (`control.lookup`, `asset.insights`) and the rewritten Agent workspace. It needs no
+migration.
+
 ### Stage 0: Baseline and demo data (size S, about 1 day)
 
 Goal: a screen that looks like the mock-ups with data in it.
@@ -116,7 +125,7 @@ Goal: screen 1.
 Goal: screen 5.
 
 - Backend: `POST /ai/suggest-risks`. Input: context, assets, existing register, control library. Output per candidate: name, asset, actor, relevance, control gap, regulator, overlap check, what the AI will fill, what it still needs. Use the existing NIST catalogue and `org_context`.
-- New table `risk_candidates` (migration 007) with status `new`, `drafted`, `dismissed`.
+- New table `risk_candidates` (migration 008) with status `new`, `drafted`, `dismissed`.
 - Web: step 2 shows the candidate list with checkboxes, the reason panel on the right, "Already in your register" with Re-assess, and "describe a risk in your own words" with Draft.
 - Accepting a candidate creates a draft scenario with the four ranges filled and marked AI-unreviewed.
 - Check: pick two candidates, draft both, and find them in the register as drafts.
@@ -194,8 +203,9 @@ Stages 2 and 3 can run together. Stage 5 needs only Stage 1. Total: about 4 to 5
 | Migration | Table | Stage |
 |---|---|---|
 | 006 | `ai_suggestions` (range, confidence, sources, gap, method, status) | 2 |
-| 007 | `risk_candidates` | 5 |
-| 008 | `import_jobs` and `import_rows` | 8 |
+| 007 | `control_suggestions`, `scenario_control_evidence`, `scenario_controls.origin` | 3 |
+| 008 | `risk_candidates` | 5 |
+| 009 | `import_jobs` and `import_rows` | 8 |
 
 Health checks need no table. They are computed from existing data.
 

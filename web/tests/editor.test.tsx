@@ -80,14 +80,16 @@ it('lets you choose library controls and override one effect for this scenario o
     ...base,
     'GET /api/controls': { body: [control(), control({ id: 'c2', code: 'CTRL-004', name: 'Training', status: 'implemented', tef_red: 0.25, vuln_red: 0.25 })] },
     'GET /api/scenarios/s1': { body: detail({ controls: [] }) }, 'GET /api/scenarios/s1/runs': { body: [] },
+    'GET /api/scenarios/s1/control-effects': { body: [] },
+    'GET /api/orgs/current/context': { body: { sector: '', size_band: '', countries: '', regulations: '', crown_jewels: '', notes: '', updated_at: null, updated_by: '' } },
     'PUT /api/scenarios/s1': () => ({ body: detail({ version: 2, controls: [] }) }),
   });
   editor({ id: 's1' });
   await screen.findByDisplayValue('Phishing attack');
   await click('Next'); await click('Next');
-  expect(screen.getByText(/Library effect: fewer attempts 0%, fewer successes 70%/)).toBeInTheDocument();
-  await userEvent.click(screen.getByLabelText('Use MFA for all users'));
-  const vuln = screen.getByLabelText('Fewer successes %');
+  await screen.findByText('No controls linked yet.');
+  await userEvent.selectOptions(screen.getByLabelText('Add a control from your library'), 'c1');
+  const vuln = screen.getByLabelText('Fewer successes for CTRL-003, in percent');
   expect(vuln).toHaveAttribute('placeholder', '70');
   await userEvent.type(vuln, '50');
   await click('Save');
@@ -155,6 +157,6 @@ it('points to the control library when it is empty', async () => {
   mockApi({ ...base, 'GET /api/controls': { body: [] }, 'GET /api/scenarios/s1': { body: detail({ controls: [] }) }, 'GET /api/scenarios/s1/runs': { body: [] } });
   editor({ id: 's1' });
   await screen.findByDisplayValue('Phishing attack'); await click('Next'); await click('Next');
-  expect(screen.getByText(/Your control library is empty/)).toBeInTheDocument();
+  expect(screen.getByText(/No controls linked yet/)).toBeInTheDocument();
   await click('Open the control library'); expect(goLib).toHaveBeenCalled();
 });

@@ -1,21 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ApiError, AuthError, createControl, createScenario, getRun, getScenario, getSettings, listControls, listRuns, runScenario, saveScenario } from './api';
 import AiSuggestPanel from './AiSuggestPanel';
-import { Card, ErrorText, RangeShape, Results } from './components';
-import { reductionsFor } from './controls';
-import { EXAMPLE_CONTROLS, EXAMPLE_SCENARIO, STATUS_LABEL } from './example';
-import { amountText, naira, parseAmount, parseNumber, parsePercent, pctText, pctTrim } from './format';
+import ControlEffectsStep from './ControlEffectsStep';
+import EstimateStep from './EstimateStep';
+import HealthStep from './HealthStep';
+import RiskSuggestPanel from './RiskSuggestPanel';
+import { Card, ErrorText, Results } from './components';
+import { EXAMPLE_CONTROLS, EXAMPLE_SCENARIO } from './example';
+import { amountText, naira, pctText } from './format';
 import type { Control, Dist, FactorKey, OrgSettings, RunRow, SavedRun, ScenarioDetail, Triple } from './types';
 import { EditorDraft, FACTORS, LinkDraft, RunOptions, blankDraft, validateDraft, validateRunOptions } from './validation';
 
-const STEPS = ['Scenario', 'Estimate', 'Controls', 'Results'];
-const UNIT: Record<FactorKey, string> = { tef: 'times a year', vuln: '%', primary: '₦', secondary: '₦' };
-const HELP: Record<FactorKey, string> = {
-  tef: 'How many times a year this could happen.',
-  vuln: 'How likely each attempt is to succeed.',
-  primary: 'Direct cost each time it succeeds, for example fraud losses and response.',
-  secondary: 'Knock-on cost each time, for example fines, customer loss and legal costs.',
-};
+const STEPS = ['Scenario', 'Estimate', 'Controls', 'Results', 'Review'];
 const DIST_TEXT: Record<Dist, string> = {
   triangular: 'Triangular (recommended): uses your minimum, most likely and maximum values.',
   pert: 'PERT: like triangular, but gives more weight to the most likely value.',
@@ -83,11 +79,11 @@ export default function ScenarioEditor({ scenarioId, canEdit, roleLabel, onBack,
   const v = useMemo(() => validateDraft(draft), [draft]);
   const err = (k: string) => (showErrors ? v.errors[k] : undefined);
   const setDraft = (d: EditorDraft) => { setDraftRaw(d); setResult(null); setMessage(''); };
-  const lib = useMemo(() => new Map(library.map((c) => [c.id, c])), [library]);
   const STEP_ERR: ((k: string) => boolean)[] = [
     (k) => k === 'name' || k === 'code',
     (k) => FACTORS.some((f) => k.startsWith(`${f.key}.`)),
     (k) => k.startsWith('controls.'),
+    () => false,
     () => false,
   ];
   const stepHasErrors = (s: number) => Object.keys(v.errors).some(STEP_ERR[s]);
@@ -128,6 +124,21 @@ export default function ScenarioEditor({ scenarioId, canEdit, roleLabel, onBack,
     finally { setBusy(''); }
   }
 
+  function adopt(out: ScenarioDetail) {
+    const dr = draftFrom(out);
+    setId(out.id); setDetail(out); setDraftRaw(dr); setSnapshot(JSON.stringify(dr)); setShowErrors(false);
+    setMessage(`Opened ${out.code}. Check each value, then run the simulation.`);
+  }
+
+  async function reload() {
+    if (!id) return;
+    try {
+      const out = await getScenario(id);
+      const dr = draftFrom(out);
+      setDetail(out); setDraftRaw(dr); setSnapshot(JSON.stringify(dr)); setResult(null); setMessage('');
+    } catch (e) { fail(e); }
+  }
+
   async function openRun(runId: string) {
     setError('');
     try { setResult(await getRun(id!, runId)); } catch (e) { fail(e); }
@@ -154,15 +165,6 @@ export default function ScenarioEditor({ scenarioId, canEdit, roleLabel, onBack,
   function leave() { if (dirty) setLeaving(true); else onBack(); }
 
   if (loading) return <p className="mu">Loading…</p>;
-  const applied = draft.controls.flatMap((l) => {
-    const c = lib.get(l.control_id);
-    if (!c) return [];
-    const o = (t: string, d: number) => (t.trim() === '' ? d : parsePercent(t) ?? d);
-    return [{ tef: o(l.tef, c.tef_red), vuln: o(l.vuln, c.vuln_red), lm: o(l.lm, c.lm_red), status: c.status, coverage: c.coverage }];
-  });
-  const share = org?.partial_coverage ?? 0.5;
-  const linked = new Set(draft.controls.map((l) => l.control_id));
-  const shown = library.filter((c) => !c.archived || linked.has(c.id));
   const runBlocked = !canEdit ? `Your role (${roleLabel}) cannot run simulations. Ask an organisation admin for the Analyst role.` : '';
 
   return (
@@ -184,6 +186,11 @@ export default function ScenarioEditor({ scenarioId, canEdit, roleLabel, onBack,
             disabled={i > step && stepHasErrors(step)} onClick={() => goto(i)}>{i + 1} {s}{i < step ? ' ✓' : ''}</button>
         ))}
       </nav>
+
+      {step === 0 && (
+        <RiskSuggestPanel canEdit={canEdit} onDrafted={adopt} onSessionEnded={onSessionEnded}
+          onUseName={(name) => { setDraft({ ...draft, name }); setMessage('Risk name filled in. Add the numbers in the Estimate step.'); }} />
+      )}
 
       <fieldset className="plain-fs" disabled={!canEdit}>
         {step === 0 && (
@@ -207,85 +214,26 @@ export default function ScenarioEditor({ scenarioId, canEdit, roleLabel, onBack,
         )}
 
         {step === 1 && (
-          <Card>
-            <h2>How big, how often?</h2>
-            <p className="mu">For each item give a low, a most likely and a high value. Best guesses are fine; better evidence comes later.</p>
-            {id ? (
-              <AiSuggestPanel scenarioId={id} focus="inputs" canEdit={canEdit} onSessionEnded={onSessionEnded} goProposals={goProposals}
-                title="Ask the AI for these values"
-                intro="The AI reads your organisation context, your assets and this scenario, then suggests a range for the event frequency, the vulnerability, the loss each time and the knock-on loss. It shows its basis for each one. A person approves every value before it is used." />
-            ) : (
-              <p className="note">Save this scenario first. The AI needs the saved scenario before it can suggest values.</p>
-            )}
-            {FACTORS.map((f) => {
-              const parse = f.kind === 'count' ? parseNumber : f.kind === 'percent' ? parsePercent : parseAmount;
-              const nums = draft[f.key].map(parse) as Triple<number | null>;
-              return (
-                <fieldset key={f.key} className="factor">
-                  <legend>{f.label} <small className="mu">({UNIT[f.key]})</small></legend>
-                  <div className="mu small">{HELP[f.key]}</div>
-                  <div className="triple">
-                    {['Minimum', 'Most likely', 'Maximum'].map((c, i) => (
-                      <div key={c}>
-                        <label htmlFor={`${f.key}-${i}`}>{c}</label>
-                        <input id={`${f.key}-${i}`} inputMode="decimal" value={draft[f.key][i]} onChange={(e) => setFactor(f.key, i, e.target.value)}
-                          aria-invalid={!!err(`${f.key}.${i}`)} aria-describedby={`${f.key}-${i}-e`} />
-                        <ErrorText id={`${f.key}-${i}-e`} text={err(`${f.key}.${i}`)} />
-                      </div>
-                    ))}
-                    <RangeShape values={nums} dist={opts.dist} />
-                  </div>
-                </fieldset>
-              );
-            })}
-            {v.warnings.map((w) => <div key={w} className="warn">{w}</div>)}
-          </Card>
+          <EstimateStep scenarioId={id} draft={draft} dirty={dirty} canEdit={canEdit} roleLabel={roleLabel}
+            origin={detail?.origin ?? {}} err={err} setFactor={setFactor} warnings={v.warnings}
+            onReload={reload} onSessionEnded={onSessionEnded} goProposals={goProposals} />
         )}
 
         {step === 2 && (
-          <Card>
-            <h2>What protects you today?</h2>
+          <>
             {id && (
-              <AiSuggestPanel scenarioId={id} focus="controls" canEdit={canEdit} onSessionEnded={onSessionEnded} goProposals={goProposals}
-                title="Ask the AI for controls"
-                intro="The AI picks NIST SP 800-53 controls that fit this scenario and your organisation, and suggests how much risk each one removes. A person approves each control before it joins your library."
-                button="Suggest NIST controls" />
+              <Card>
+                <AiSuggestPanel scenarioId={id} focus="controls" canEdit={canEdit} onSessionEnded={onSessionEnded} goProposals={goProposals}
+                  title="Ask the AI for controls"
+                  intro="The AI picks NIST SP 800-53 controls that fit this scenario and your organisation, and suggests how much risk each one removes. A person approves each control before it joins your library."
+                  button="Suggest NIST controls" />
+              </Card>
             )}
-            <p className="mu">Tick the controls from your library that reduce this risk. A control&apos;s status is the same in every scenario: change it in the control library.
-              Its effect can differ by scenario: leave an effect blank to use the library value, or type your own.</p>
-            {shown.length === 0 && (
-              <p className="note">Your control library is empty. <button className="btn" onClick={goLibrary}>Open the control library</button></p>
-            )}
-            {shown.map((c, n) => {
-              const l = draft.controls.find((x) => x.control_id === c.id);
-              const i = draft.controls.findIndex((x) => x.control_id === c.id);
-              return (
-                <fieldset key={c.id} className="ctl">
-                  <label className="radio"><input type="checkbox" checked={!!l} onChange={(e) => toggle(c.id, e.target.checked)} aria-label={`Use ${c.name}`} />
-                    <span><b>{c.code}</b> {c.name} <span className={`pill st-${c.status}`}>{STATUS_LABEL[c.status]}</span></span></label>
-                  <div className="mu small">Library effect: fewer attempts {pctTrim(c.tef_red)}, fewer successes {pctTrim(c.vuln_red)}, smaller loss {pctTrim(c.lm_red)}.</div>
-                  {l && (
-                    <div className="triple wide">
-                      {(['tef', 'vuln', 'lm'] as const).map((k) => (
-                        <div key={k}><label htmlFor={`o${n}${k}`}>{k === 'tef' ? 'Fewer attempts %' : k === 'vuln' ? 'Fewer successes %' : 'Smaller loss %'}</label>
-                          <input id={`o${n}${k}`} inputMode="decimal" placeholder={pctText(k === 'tef' ? c.tef_red : k === 'vuln' ? c.vuln_red : c.lm_red)}
-                            value={l[k]} onChange={(e) => setLink(c.id, { [k]: e.target.value })} aria-describedby={`o${n}${k}-e`} />
-                          <ErrorText id={`o${n}${k}-e`} text={err(`controls.${i}.${k}`)} /></div>
-                      ))}
-                      <div><label htmlFor={`o${n}note`}>Note</label><input id={`o${n}note`} value={l.note} onChange={(e) => setLink(c.id, { note: e.target.value })} /></div>
-                    </div>
-                  )}
-                </fieldset>
-              );
-            })}
-            {applied.length > 0 && (() => {
-              const cur = reductionsFor(applied, share, 'current'), all = reductionsFor(applied, share, 'proposed');
-              return (
-                <div className="note"><b>Combined effect.</b> Today: fewer attempts {pctTrim(cur.tef)}, fewer successes {pctTrim(cur.vuln)}, smaller loss {pctTrim(cur.lm)}.
-                  With every control fully in place: {pctTrim(all.tef)}, {pctTrim(all.vuln)}, {pctTrim(all.lm)}.</div>
-              );
-            })()}
-          </Card>
+            <ControlEffectsStep scenarioId={id} draft={draft} dirty={dirty} canEdit={canEdit} roleLabel={roleLabel}
+              library={library} partialCoverage={org?.partial_coverage ?? 0.5} err={err}
+              onSetLink={setLink} onToggle={toggle} onReload={reload} onSessionEnded={onSessionEnded}
+              goLibrary={goLibrary} goProposals={goProposals} />
+          </>
         )}
       </fieldset>
 
@@ -339,11 +287,17 @@ export default function ScenarioEditor({ scenarioId, canEdit, roleLabel, onBack,
         </>
       )}
 
+        {step === 4 && (
+          <HealthStep scenarioId={id} version={detail?.version} status={detail?.status ?? 'draft'} canEdit={canEdit} roleLabel={roleLabel}
+            dirty={dirty} result={result} onSave={save} onReload={reload} onSessionEnded={onSessionEnded}
+            goLibrary={goLibrary} goStep={goto} />
+        )}
+
       <div className="foot">
         <button className="btn" onClick={() => (step === 0 ? leave() : goto(step - 1))}>Back</button>
         <span className="row">
-          {canEdit && step < 3 && <button className="btn" onClick={() => save()} disabled={busy !== '' || (!dirty && !!id)}>{busy === 'save' ? 'Saving…' : 'Save'}</button>}
-          {step < 3 && <button className="btn pri" onClick={next}>Next</button>}
+          {canEdit && step < 4 && <button className="btn" onClick={() => save()} disabled={busy !== '' || (!dirty && !!id)}>{busy === 'save' ? 'Saving…' : 'Save'}</button>}
+          {step < 4 && <button className="btn pri" onClick={next}>Next</button>}
         </span>
       </div>
     </>

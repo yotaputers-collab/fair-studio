@@ -36,7 +36,8 @@ def tables(url):
 
 def test_fresh_database_gets_everything_once(scratch):
     url = url_for(scratch)
-    assert apply(url, MIGRATIONS) == ["001_initial", "002_auth", "003_scenarios"]
+    assert apply(url, MIGRATIONS) == ["001_initial", "002_auth", "003_scenarios", "004_ai_changes", "005_context", "006_ai_suggestions",
+                                      "007_control_effects", "008_risk_candidates", "009_imports"]
     assert {"organisations", "users", "sessions", "auth_events", "scenarios", "schema_migrations"} <= tables(url)
     assert apply(url, MIGRATIONS) == []  # nothing to do the second time
 
@@ -45,9 +46,12 @@ def test_database_made_before_migrations_existed_is_baselined_not_rebuilt(scratc
     url = url_for(scratch)
     with psycopg.connect(url, autocommit=True) as c:
         c.execute((MIGRATIONS / "001_initial.sql").read_text())   # how the earlier version created it
-    assert apply(url, MIGRATIONS) == ["002_auth", "003_scenarios"]
+    assert apply(url, MIGRATIONS) == ["002_auth", "003_scenarios", "004_ai_changes", "005_context", "006_ai_suggestions",
+                                      "007_control_effects", "008_risk_candidates", "009_imports"]
     with psycopg.connect(url) as c:
-        assert [r[0] for r in c.execute("SELECT version FROM schema_migrations ORDER BY 1").fetchall()] == ["001_initial", "002_auth", "003_scenarios"]
+        assert [r[0] for r in c.execute("SELECT version FROM schema_migrations ORDER BY 1").fetchall()] == [
+            "001_initial", "002_auth", "003_scenarios", "004_ai_changes", "005_context", "006_ai_suggestions",
+            "007_control_effects", "008_risk_candidates", "009_imports"]
 
 
 def test_a_failing_migration_changes_nothing(scratch, tmp_path):
@@ -73,7 +77,8 @@ def test_upgrading_a_database_that_already_has_data_keeps_it(scratch, tmp_path):
         ctl = c.execute("INSERT INTO controls (org_id, code, name) VALUES (%s, 'CTRL-1', 'Old control') RETURNING id", (org,)).fetchone()[0]
         scn = c.execute("INSERT INTO scenarios (org_id, code, name) VALUES (%s, 'SCN-1', 'Old scenario') RETURNING id", (org,)).fetchone()[0]
         c.execute("INSERT INTO scenario_controls (org_id, scenario_id, control_id) VALUES (%s, %s, %s)", (org, scn, ctl))
-    assert apply(url, MIGRATIONS) == ["003_scenarios"]
+    assert apply(url, MIGRATIONS) == ["003_scenarios", "004_ai_changes", "005_context", "006_ai_suggestions",
+                                      "007_control_effects", "008_risk_candidates", "009_imports"]
     with psycopg.connect(url) as c:
         r = c.execute("SELECT status, tef_red, vuln_red, lm_red, archived, coverage FROM controls WHERE code = 'CTRL-1'").fetchone()
         assert r == ("not_implemented", 0, 0, 0, False, None)

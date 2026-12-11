@@ -12,7 +12,10 @@ interface Props {
 type View = { kind: 'list' } | { kind: 'edit'; id: string | null; key: number };
 
 export default function Scenarios({ canEdit, roleLabel, initialOpen, onSessionEnded, goLibrary, goProposals }: Props) {
-  const [view, setView] = useState<View>(initialOpen ? { kind: 'edit', id: initialOpen, key: 0 } : { kind: 'list' });
+  // initialOpen can name a scenario, or "new" when the dashboard asks for a new one.
+  const [view, setView] = useState<View>(initialOpen
+    ? { kind: 'edit', id: initialOpen === 'new' ? null : initialOpen, key: 0 }
+    : { kind: 'list' });
   const [rows, setRows] = useState<ScenarioRow[] | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [message, setMessage] = useState('');
