@@ -40,11 +40,18 @@ def research_registry(provider, apply_evidence_add=lambda actor, **kw: kw, reg: 
         return {"status": d.status, "range": None if d.range is None else [d.range.min, d.range.likely, d.range.max],
                 "confidence": d.confidence, "gaps": d.gaps, "method": d.method}
 
-    def search(actor: Actor, query: str = "", q: str = "") -> list[dict]:
-        """Search the web. 'q' is accepted as well, because some models name the argument q."""
-        return provider.search(query or q)
+    def search(actor: Actor, query: str = "", q: str = "", limit=None, max_results=None, n=None, count=None, **_extra) -> list[dict]:
+        """Search the web. Models also send q, limit, max_results, n or count; accept all and ignore the number."""
+        results = provider.search(query or q)
+        wanted = limit or max_results or n or count
+        if wanted:
+            try:
+                results = results[:int(wanted)]
+            except (TypeError, ValueError):
+                pass
+        return results
 
-    def fetch(actor: Actor, url: str = "", q: str = "", query: str = "") -> dict:
+    def fetch(actor: Actor, url: str = "", q: str = "", query: str = "", **_extra) -> dict:
         """Read one web page. A model sometimes sends a search phrase instead of a link: say so plainly."""
         target = (url or "").strip()
         if not target.startswith(("http://", "https://")):
