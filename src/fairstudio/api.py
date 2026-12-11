@@ -476,10 +476,18 @@ def agent_ask(body: AgentAskIn, ctx: Ctx = Depends(require_analyst)) -> dict:
     found = load_skills(os.environ.get("SKILLS_DIR", "skills"))
     tools = default_registry()
 
-    def lookup(actor: Actor, query: str = "") -> list[dict]:
-        """Find controls in the library that match the words in the question."""
+    def lookup(actor: Actor, query: str = "", id: str | None = None, control_id: str | None = None, code: str | None = None) -> list[dict]:
+        """Find controls in the library that match the words in query, or a single control by id or code."""
+        # Resolve the aliases: models use id, control_id or code. A person gets the same result.
+        want_id = id or control_id
         words = set(re.findall(r"[a-z0-9-]+", query.lower()))
+        if code:
+            words.add(code.lower())
         rows = store.list_controls(ctx.conn, ctx.org_id, False)  # type: ignore[arg-type]
+        if want_id:
+            rows = [c for c in rows if c["id"] == want_id]
+        if code:
+            rows = [c for c in rows if c["code"].lower() == code.lower()]
         def score(c: dict) -> int:
             text = f"{c['code']} {c['name']} {c['description']}".lower()
             return len(words & set(re.findall(r"[a-z0-9-]+", text)))

@@ -25,8 +25,8 @@ MAX_PAGE_CHARS = 20_000
 
 # The values an admin can save on the AI settings page. The same names are used in .env.
 SETTING_NAMES = ("AI_MODEL_PROVIDER", "AI_MODEL_NAME", "AI_MODEL_BASE_URL", "AI_MODEL_API_KEY",
-                 "SEARCH_PROVIDER", "TAVILY_API_KEY")
-SECRET_NAMES = ("AI_MODEL_API_KEY", "TAVILY_API_KEY")
+                 "SEARCH_PROVIDER", "TAVILY_API_KEY", "BING_SEARCH_API_KEY")
+SECRET_NAMES = ("AI_MODEL_API_KEY", "TAVILY_API_KEY", "BING_SEARCH_API_KEY")
 MODEL_PROVIDERS = ("openai", "azure-openai", "anthropic", "openrouter", "ollama", "local")
 SEARCH_PROVIDERS = ("tavily", "bing", "duckduckgo", "none")
 DEFAULT_SETTINGS_FILE = "ai_settings.json"
@@ -169,19 +169,107 @@ def _html_to_text(html: str) -> str:
     return re.sub(r"[ \t\r\f\v]+", " ", html).strip()
 
 
+class _DirectFetchMixin:
+    def fetch(self, url: str) -> str:
+        return _direct_fetch(url, getattr(self, "_timeout", HTTP_TIMEOUT))
+
+
+class BingSearchProvider(_DirectFetchMixin):
+    """Bing Web Search via Azure. Needs BING_SEARCH_API_KEY."""
+
+    def __init__(self, api_key: str, base_url: str = "https://api.bing.microsoft.com/v7.0/search",
+                 timeout: int = HTTP_TIMEOUT) -> None:
+        if not api_key:
+            raise ProviderNotConfigured("BING_SEARCH_API_KEY is not set: get a key from Azure and set it in .env")
+        self._key, self._base, self._timeout = api_key, base_url, timeout
+
+    def search(self, query: str) -> list[dict]:
+        params = urllib.parse.urlencode({"q": query, "count": 8})
+        url = f"{self._base}?{params}"
+        try:
+            out = _get_json(url, {"Ocp-Apim-Subscription-Key": self._key})
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"Bing refused the request ({e.code}); check BING_SEARCH_API_KEY and your plan") from None
+        except urllib.error.URLError as e:
+            raise RuntimeError(f"cannot reach Bing: {e.reason}") from None
+        items = ((out.get("webPages") or {}).get("value") or [])
+        return [{"title": r.get("name", ""), "url": r.get("url", ""), "snippet": r.get("snippet", "")}
+                for r in items if r.get("url")]
+
+
+class DuckDuckGoSearchProvider(_DirectFetchMixin):
+    """DuckDuckGo HTML search. No key needed; the server must reach duckduckgo.com."""
+
+    def __init__(self, timeout: int = HTTP_TIMEOUT) -> None:
+        self._timeout = timeout
+
+    def search(self, query: str) -> list[dict]:
+        try:
+            html = _get_text("https://html.duckduckgo.com/html/?" + urllib.parse.urlencode({"q": query}), self._timeout)
+        except (urllib.error.HTTPError, urllib.error.URLError) as e:
+            raise RuntimeError(f"cannot reach DuckDuckGo: {e}") from None
+        results = []
+        for m in re.finditer(r'href="//duckduckgo\.com/l/|href="(https?://[^"]+|[^"]+)" class="result__a"[^>]*>(.*?)</a>', html):
+            pass
+        # Primary pattern: class="result__a"
+        for href, title in re.findall(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', html):
+            clean_title = _html_to_text(title)
+            url = href
+            if url.startswith("//duckduckgo.com/l/"):
+                parsed = urllib.parse.urlparse("https:" + url)
+                qs = urllib.parse.parse_qs(parsed.query)
+                url = (qs.get("uddg") or [""])[0] or url
+            results.append({"title": clean_title, "url": url, "snippet": ""})
+        if not results:
+            for href, title in re.findall(r'href="([^"]+)"[^>]*class="result__a"[^>]*>(.*?)</a>', html):
+                clean_title = _html_to_text(title)
+                url = href
+                if url.startswith("//duckduckgo.com/l/"):
+                    parsed = urllib.parse.urlparse("https:" + url)
+                    qs = urllib.parse.parse_qs(parsed.query)
+                    url = (qs.get("uddg") or [""])[0] or url
+                results.append({"title": clean_title, "url": url, "snippet": ""})
+        return results[:8]
+
+
+def _get_json(url: str, headers: dict, timeout: int = HTTP_TIMEOUT) -> dict:
+    req = urllib.request.Request(url, method="GET", headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def _get_text(url: str, timeout: int = HTTP_TIMEOUT) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": "FAIR-Studio/1.0 (research)"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", "replace")
+
+
+def _direct_fetch(url: str, timeout: int = HTTP_TIMEOUT) -> str:
+    if urllib.parse.urlparse(url).scheme not in ("http", "https"):
+        raise ValueError("only http and https links can be read")
+    try:
+        html = _get_text(url, timeout)
+    except (urllib.error.HTTPError, urllib.error.URLError) as e:
+        raise RuntimeError(f"cannot read {url}: {e}") from None
+    return _html_to_text(html)[:MAX_PAGE_CHARS]
+
+
 def build_search_provider(env: dict | None = None):
     """The configured search provider. Raises ProviderNotConfigured when it is not set up."""
     env = current_env() if env is None else env
     name = env.get("SEARCH_PROVIDER", "tavily").strip().lower()
     if name in ("", "none"):
-        raise ProviderNotConfigured("SEARCH_PROVIDER is 'none': set it to tavily to turn on web research")
+        raise ProviderNotConfigured("SEARCH_PROVIDER is 'none': set it to tavily, bing or duckduckgo to turn on web research")
     if name == "tavily":
         return TavilySearchProvider(env.get("TAVILY_API_KEY", "").strip())
     if name == "bing":
-        raise ProviderNotConfigured("Bing search: get an API key from Azure and set BING_SEARCH_API_KEY in .env")
+        key = env.get("BING_SEARCH_API_KEY", "").strip()
+        if not key:
+            raise ProviderNotConfigured("BING_SEARCH_API_KEY is not set: get a key from Azure and set it in .env")
+        return BingSearchProvider(key)
     if name == "duckduckgo":
-        raise ProviderNotConfigured("DuckDuckGo: no key needed, but the VM cannot reach it right now. Set SEARCH_PROVIDER=none for now.")
-    raise ProviderNotConfigured(f"SEARCH_PROVIDER '{name}' is not supported yet: use tavily or none")
+        return DuckDuckGoSearchProvider()
+    raise ProviderNotConfigured(f"SEARCH_PROVIDER '{name}' is not supported yet: use tavily, bing or duckduckgo")
 
 
 def build_model(**options):
@@ -203,11 +291,21 @@ def ai_status(env: dict | None = None) -> dict:
     env = current_env() if env is None else env
     model = ModelSettings.from_env(env)
     search_name = env.get("SEARCH_PROVIDER", "tavily").strip().lower()
-    search_ready = search_name == "tavily" and bool(env.get("TAVILY_API_KEY", "").strip())
+    search_ready = search_name == "duckduckgo" or (search_name == "tavily" and bool(env.get("TAVILY_API_KEY", "").strip())) or (search_name == "bing" and bool(env.get("BING_SEARCH_API_KEY", "").strip()))
+    search_missing = []
+    if not search_ready:
+        if search_name == "tavily":
+            search_missing = ["TAVILY_API_KEY"]
+        elif search_name == "bing":
+            search_missing = ["BING_SEARCH_API_KEY"]
+        elif search_name == "duckduckgo":
+            search_missing = []
+        elif search_name == "none":
+            search_missing = []
     return {
         "model": model.public(),
-        "search": {"provider": search_name, "api_key_set": bool(env.get("TAVILY_API_KEY", "").strip()),
-                   "ready": search_ready, "missing": [] if search_ready else ["TAVILY_API_KEY"]},
+        "search": {"provider": search_name, "api_key_set": bool(env.get("TAVILY_API_KEY", "").strip() or env.get("BING_SEARCH_API_KEY", "").strip()),
+                   "ready": search_ready, "missing": search_missing},
         "settings_file": str(settings_path()),
         "saved_on_page": bool(saved_settings()),
         "model_providers": list(MODEL_PROVIDERS),
