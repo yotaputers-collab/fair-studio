@@ -15,10 +15,18 @@ const PROVIDER_LABEL: Record<string, string> = {
   local: 'A local model server',
 };
 
+const SEARCH_LABEL: Record<string, string> = {
+  tavily: 'Tavily',
+  bing: 'Bing (Azure AI Search)',
+  duckduckgo: 'DuckDuckGo (no key needed)',
+  none: 'None (switch research off)',
+};
+
 /** Admin page: choose the model and the web search. The keys are never sent back to the browser. */
 export default function AiSettingsPage({ onSessionEnded }: Props) {
   const [status, setStatus] = useState<AiStatus | null>(null);
   const [f, setF] = useState({ provider: '', name: '', url: '', search: 'tavily' });
+  const [searchProviders, setSearchProviders] = useState([]);
   const [modelKey, setModelKey] = useState('');
   const [searchKey, setSearchKey] = useState('');
   const [dropModelKey, setDropModelKey] = useState(false);
@@ -33,7 +41,10 @@ export default function AiSettingsPage({ onSessionEnded }: Props) {
     setModelKey(''); setSearchKey(''); setDropModelKey(false); setDropSearchKey(false);
   }
   useEffect(() => {
-    getAiSettings().then(fill).catch((e) => {
+    getAiSettings().then((s) => {
+      setSearchProviders(s.search_providers || []);
+      fill(s);
+    }).catch((e) => {
       if (e instanceof AuthError) onSessionEnded(); else setError(e instanceof ApiError ? e.message : 'Something went wrong.');
     });
   }, [onSessionEnded]);
@@ -119,12 +130,18 @@ export default function AiSettingsPage({ onSessionEnded }: Props) {
             <div>
               <label htmlFor="ai-search">Provider</label>
               <select id="ai-search" value={f.search} onChange={(e) => setF({ ...f, search: e.target.value })}>
-                <option value="tavily">Tavily</option>
-                <option value="none">None (switch research off)</option>
+                {searchProviders.length ? searchProviders.map((p) => (
+                  <option key={p} value={p}>{SEARCH_LABEL[p] ?? p}</option>
+                )) : Object.keys(SEARCH_LABEL).map((p) => (
+                  <option key={p} value={p}>{SEARCH_LABEL[p] ?? p}</option>
+                ))}
               </select>
             </div>
             {f.search === 'tavily' && keyField('ai-tav', 'Tavily API key', status.search.api_key_set, searchKey, setSearchKey,
               dropSearchKey, setDropSearchKey, 'Get a key at tavily.com. Research shows sources only when this key is set.')}
+            {f.search === 'duckduckgo' && <p className="mu small">DuckDuckGo needs no key. The research tools run on the server, so the server must reach duckduckgo.com.</p>}
+            {f.search === 'bing' && <p className="mu small">Bing needs an Azure API key. Set <code>BING_SEARCH_API_KEY</code> in the server <code>.env</code> file, then restart the API container.</p>}
+            {f.search === 'none' && <p className="mu small">Web research is off. No API key is needed.</p>}
           </Card>
           <button className="btn pri" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save AI settings'}</button>
         </form>

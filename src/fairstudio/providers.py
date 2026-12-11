@@ -28,7 +28,7 @@ SETTING_NAMES = ("AI_MODEL_PROVIDER", "AI_MODEL_NAME", "AI_MODEL_BASE_URL", "AI_
                  "SEARCH_PROVIDER", "TAVILY_API_KEY")
 SECRET_NAMES = ("AI_MODEL_API_KEY", "TAVILY_API_KEY")
 MODEL_PROVIDERS = ("openai", "azure-openai", "anthropic", "openrouter", "ollama", "local")
-SEARCH_PROVIDERS = ("tavily", "none")
+SEARCH_PROVIDERS = ("tavily", "bing", "duckduckgo", "none")
 DEFAULT_SETTINGS_FILE = "ai_settings.json"
 
 
@@ -177,7 +177,11 @@ def build_search_provider(env: dict | None = None):
         raise ProviderNotConfigured("SEARCH_PROVIDER is 'none': set it to tavily to turn on web research")
     if name == "tavily":
         return TavilySearchProvider(env.get("TAVILY_API_KEY", "").strip())
-    raise ProviderNotConfigured(f"SEARCH_PROVIDER '{name}' is not supported yet: use tavily")
+    if name == "bing":
+        raise ProviderNotConfigured("Bing search: get an API key from Azure and set BING_SEARCH_API_KEY in .env")
+    if name == "duckduckgo":
+        raise ProviderNotConfigured("DuckDuckGo: no key needed, but the VM cannot reach it right now. Set SEARCH_PROVIDER=none for now.")
+    raise ProviderNotConfigured(f"SEARCH_PROVIDER '{name}' is not supported yet: use tavily or none")
 
 
 def build_model(**options):
