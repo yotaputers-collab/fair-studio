@@ -45,6 +45,7 @@ export default function HelpPanel({ onClose, onAgent, onSetup }: Props) {
         <button className="btn pri" onClick={onAgent}>Ask the AI assistant</button>
         <button className="btn" onClick={onSetup}>Replay welcome wizard</button>
         <a className="btn" href="mailto:support@fairstudio.example?subject=FAIR%20Studio%20help">Contact support</a>
+        <a className="btn" href="./template.xlsx" download>Download Excel template</a>
       </div>
 
       <h3>Guided tours</h3>
