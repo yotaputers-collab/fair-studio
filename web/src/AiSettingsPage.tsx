@@ -26,7 +26,7 @@ const SEARCH_LABEL: Record<string, string> = {
 export default function AiSettingsPage({ onSessionEnded }: Props) {
   const [status, setStatus] = useState<AiStatus | null>(null);
   const [f, setF] = useState({ provider: '', name: '', url: '', search: 'tavily' });
-  const [searchProviders, setSearchProviders] = useState([]);
+  const [searchProviders, setSearchProviders] = useState<string[]>([]);
   const [modelKey, setModelKey] = useState('');
   const [searchKey, setSearchKey] = useState('');
   const [dropModelKey, setDropModelKey] = useState(false);
