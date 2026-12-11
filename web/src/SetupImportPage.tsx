@@ -134,6 +134,11 @@ export default function SetupImportPage({ onSessionEnded, goScenarios }: Props) 
             <p className="mu small">The page keeps the file name and the preview, not the file itself. You can come back to it later.</p>
           </Card>
           <Card>
+            <h3>Download template</h3>
+            <p className="mu">Download a sample .xlsx file to see the expected format.</p>
+            <a className="btn" href="./template.xlsx" download>Download Excel template</a>
+          </Card>
+          <Card>
             <h3>Start fresh</h3>
             <p className="mu">No workbook? Ask the AI for risks that fit your sector and the assets you listed. You draft each one yourself.</p>
             <div className="row wrap">
