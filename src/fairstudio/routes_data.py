@@ -31,12 +31,13 @@ class RiskAssessmentIn(BaseModel):
     scenario_id: str | None = Field(default=None, max_length=64)
     year: int = Field(ge=2020, le=2100)
     risk_score: float = Field(ge=0)
+    note: str = Field(default="", max_length=1000)
 
 
 @risk_assessments_router.post("", status_code=201)
 def create_risk_assessment(body: RiskAssessmentIn, ctx: Ctx = Depends(require_analyst)) -> dict:
     """Save one annual risk assessment. A person must approve each one."""
-    return store.save_risk_assessment(ctx, ctx.org_id, body.scenario_id, body.year, body.risk_score)
+    return store.save_risk_assessment(ctx, ctx.org_id, body.scenario_id, body.year, body.risk_score, body.note)
 
 
 @risk_assessments_router.get("")

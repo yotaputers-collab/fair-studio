@@ -203,29 +203,36 @@ def update_control(ctx: Ctx, cid: str, patch: dict) -> dict:
 
 
 # ---- risk assessments ----------------------------------------------------------------------------------------------
-def save_risk_assessment(ctx: Ctx, org_id: str, scenario_id: str | None, year: int, risk_score: float) -> dict:
+def save_risk_assessment(ctx: Ctx, org_id: str, scenario_id: str | None, year: int, risk_score: float,
+                         note: str = "") -> dict:
     """Save one annual risk assessment for this organisation.
-    A person must approve each one: the AI never saves a value by itself."""
+    A person must approve each one: the AI never saves a value by itself.
+    One assessment per year: a second save for the same year replaces the earlier one."""
     row = ctx.conn.execute(
-        """INSERT INTO risk_assessments (org_id, year, risk_score, scenario_id)
-           VALUES (%s, %s, %s, %s) RETURNING id, year, risk_score, created_at""",
-        (org_id, year, risk_score, as_uuid(scenario_id) if scenario_id else None)).fetchone()
-    audit(ctx, "risk_assessment_saved", {"year": year, "risk_score": risk_score,
-                                          "scenario_id": str(row["id"]) if row["id"] else None})
+        """INSERT INTO risk_assessments (org_id, year, risk_score, scenario_id, note)
+           VALUES (%s, %s, %s, %s, %s)
+           ON CONFLICT (org_id, year) DO UPDATE
+             SET risk_score = EXCLUDED.risk_score, scenario_id = EXCLUDED.scenario_id,
+                 note = EXCLUDED.note, created_at = now()
+           RETURNING id, year, risk_score, note, created_at""",
+        (org_id, year, risk_score, as_uuid(scenario_id) if scenario_id else None, note[:1000])).fetchone()
+    audit(ctx, "risk_assessment_saved", {"year": year, "risk_score": risk_score, "note": note,
+                                          "scenario_id": scenario_id or ""})
     return {"id": str(row["id"]), "year": row["year"], "risk_score": float(row["risk_score"]),
-            "created_at": row["created_at"].isoformat()}
+            "note": row["note"], "created_at": row["created_at"].isoformat()}
 
 
 def list_risk_assessments(conn: psycopg.Connection, org_id: str) -> list[dict]:
     """List all risk assessments for this organisation, newest year first."""
     rows = conn.execute(
-        """SELECT ra.id, ra.year, ra.risk_score, ra.created_at,
+        """SELECT ra.id, ra.year, ra.risk_score, ra.note, ra.created_at,
                   s.code AS scenario_code, s.name AS scenario_name
            FROM risk_assessments ra LEFT JOIN scenarios s ON ra.scenario_id = s.id AND ra.org_id = s.org_id
            WHERE ra.org_id = %s ORDER BY ra.year DESC""", (org_id,)).fetchall()
     return [{"id": r["id"], "year": r["year"], "risk_score": float(r["risk_score"]),
-             "created_at": r["created_at"].isoformat(),
-             "scenario_code": r.get("scenario_code", ""), "scenario_name": r.get("scenario_name", "")}
+             "note": r["note"] or "", "created_at": r["created_at"].isoformat(),
+             "scenario_code": r.get("scenario_code", "") or "",
+             "scenario_name": r.get("scenario_name", "") or ""}
             for r in rows]
 
 
@@ -833,3 +840,454 @@ def decide_suggestion(ctx: Ctx, suggestion_id: int, approve: bool) -> list[dict]
     ctx.conn.execute("UPDATE ai_suggestions SET status = %s, decided_by = %s, decided_at = now() WHERE id = %s AND org_id = %s",
                      ("accepted" if approve else "rejected", ctx.user_id, suggestion_id, ctx.org_id))
     audit(ctx, "ai_suggestion_accepted" if approve else "ai_suggestion_rejected", {})
+
+
+# ---- scenario health checks -----------------------------------------------------------------------------------------
+def health(conn: psycopg.Connection, org_id: str, sid: str) -> dict | None:
+    """What still needs a person's attention before this scenario is fit for the register."""
+    d = detail(conn, org_id, sid)
+    if not d:
+        return None
+    checks: list[dict] = []
+    unreviewed = conn.execute(
+        "SELECT count(*) AS n FROM scenario_inputs WHERE scenario_id = %s AND version = %s AND origin = 'ai_unreviewed'",
+        (sid, d["version"])).fetchone()["n"]
+    if unreviewed:
+        checks.append({"key": "ai_values", "status": "fix",
+                       "title": f"{unreviewed} AI value{' needs' if unreviewed == 1 else 's need'} review",
+                       "detail": "Open the Review step and accept, change or replace each value the AI filled in.",
+                       "action": "review"})
+    if d["status"] != "approved":
+        checks.append({"key": "approval", "status": "warn", "title": f"The scenario is {d['status'].replace('_', ' ')}",
+                       "detail": "Send it for review. Only an approved scenario counts as agreed risk.",
+                       "action": "review"})
+    if not d["controls"]:
+        checks.append({"key": "controls", "status": "warn", "title": "No controls are linked",
+                       "detail": "Link the controls that reduce this risk, or record that none is in place.",
+                       "action": "controls"})
+    else:
+        missing = [c["code"] for c in d["controls"] if c["status"] == "not_implemented"]
+        if missing:
+            checks.append({"key": "not_implemented", "status": "warn",
+                           "title": f"{len(missing)} control{' is' if len(missing) == 1 else 's are'} not in place",
+                           "detail": "Check the status of " + ", ".join(missing) + " in the control library.",
+                           "action": "library"})
+        if not any(c.get("evidence") for c in d["controls"]):
+            checks.append({"key": "evidence", "status": "warn", "title": "No source is attached to a control",
+                           "detail": "Attach at least one source, so another person can check the effect.",
+                           "action": "controls"})
+    if not checks:
+        checks.append({"key": "ready", "status": "ok", "title": "Everything is in place",
+                       "detail": "The values are reviewed, an approver agreed, and the controls have sources.",
+                       "action": None})
+    return {"scenario_id": sid, "version": d["version"], "checks": checks,
+            "ready": not any(c["status"] == "fix" for c in checks)}
+
+
+def accept_ai_value(ctx: Ctx, sid: str, factor: str) -> dict:
+    """A person accepts the AI's value for one factor without opening the suggestion card."""
+    d = detail(ctx.conn, ctx.org_id, sid)  # type: ignore[arg-type]
+    if not d:
+        raise HTTPException(404, "Scenario not found")
+    if factor not in FACTORS:
+        raise HTTPException(422, "Use tef, vuln, primary or secondary.")
+    row = ctx.conn.execute(
+        """SELECT id FROM ai_suggestions WHERE scenario_id = %s AND org_id = %s AND factor = %s AND status = 'pending'
+           ORDER BY created_at DESC, id DESC LIMIT 1""", (sid, ctx.org_id, factor)).fetchone()
+    if row:
+        decide_suggestion(ctx, int(row["id"]), True)
+        return detail(ctx.conn, ctx.org_id, sid)  # type: ignore[arg-type,return-value]
+    cur = ctx.conn.execute(
+        "SELECT origin FROM scenario_inputs WHERE scenario_id = %s AND version = %s AND factor = %s",
+        (sid, d["version"], factor)).fetchone()
+    if not cur:
+        raise HTTPException(404, "That input is not saved yet.")
+    if cur["origin"] != "ai_unreviewed":
+        raise HTTPException(409, "This value is not waiting for review.")
+    ctx.conn.execute("""UPDATE scenario_inputs SET origin = 'ai_accepted'
+                        WHERE scenario_id = %s AND version = %s AND factor = %s""", (sid, d["version"], factor))
+    audit(ctx, "input_origin_changed", {"scenario_id": sid, "code": d["code"], "factor": factor,
+                                        "version": d["version"], "from": "ai_unreviewed", "to": "ai_accepted"})
+    return detail(ctx.conn, ctx.org_id, sid)  # type: ignore[arg-type,return-value]
+
+
+# ---- AI suggestions for the effect of one linked control -----------------------------------------------------------
+def _effect_suggestion(r: dict) -> dict:
+    return {"id": r["id"], "control_id": str(r["control_id"]), "tef": f(r["tef_red"]), "vuln": f(r["vuln_red"]),
+            "lm": f(r["lm_red"]), "confidence": r["confidence"],
+            "sources": r["sources"] if isinstance(r["sources"], list) else [],
+            "gap": r["gap"], "method": r["method"], "status": r["status"], "created_at": r["created_at"].isoformat(),
+            "decided_at": r["decided_at"].isoformat() if r["decided_at"] else None,
+            "decided_by": r["decided_by_name"] or ""}
+
+
+def list_control_effects(conn: psycopg.Connection, org_id: str, sid: str) -> list[dict] | None:
+    """Every linked control with its newest effect suggestion, for the effects step."""
+    d = detail(conn, org_id, sid)
+    if not d:
+        return None
+    rows = conn.execute(
+        """SELECT DISTINCT ON (cs.control_id) cs.*, u.name AS decided_by_name
+           FROM control_suggestions cs LEFT JOIN users u ON u.id = cs.decided_by
+           WHERE cs.scenario_id = %s AND cs.org_id = %s AND cs.status <> 'superseded'
+           ORDER BY cs.control_id, (cs.status = 'pending') DESC, cs.created_at DESC, cs.id DESC""",
+        (as_uuid(sid), org_id)).fetchall()
+    by_control = {str(r["control_id"]): _effect_suggestion(r) for r in rows}
+    return [{**c, "suggestion": by_control.get(c["control_id"])} for c in d["controls"]]
+
+
+def save_control_suggestions(ctx: Ctx, sid: str, items: list[dict]) -> list[dict]:
+    """Replace the pending effect suggestions for one scenario. Nothing is applied here."""
+    d = detail(ctx.conn, ctx.org_id, sid)  # type: ignore[arg-type]
+    if not d:
+        raise HTTPException(404, "Scenario not found")
+    linked = {c["control_id"] for c in d["controls"]}
+    keep: dict[str, dict] = {}
+    for it in items:
+        cid = str(it.get("control_id", ""))
+        if cid in linked:
+            keep[cid] = it
+    ctx.conn.execute("UPDATE control_suggestions SET status = 'superseded' WHERE scenario_id = %s AND org_id = %s AND status = 'pending'",
+                     (as_uuid(sid), ctx.org_id))
+    for cid, it in keep.items():
+        ctx.conn.execute(
+            """INSERT INTO control_suggestions (org_id, scenario_id, version, control_id, tef_red, vuln_red, lm_red,
+                                                confidence, sources, gap, method, change_id)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+            (ctx.org_id, as_uuid(sid), d["version"], as_uuid(cid), it["tef"], it["vuln"], it["lm"],
+             it.get("confidence") or "low", Jsonb(it.get("sources") or []), it.get("gap") or "none found",
+             it.get("method") or "", it.get("change_id")))
+    if keep:
+        audit(ctx, "ai_control_suggestions_saved", {"scenario_id": sid, "controls": sorted(keep)})
+    return list_control_effects(ctx.conn, ctx.org_id, sid) or []  # type: ignore[arg-type]
+
+
+def decide_control_suggestion(ctx: Ctx, suggestion_id: int, approve: bool) -> list[dict]:
+    """A person accepts or rejects the AI's effect for one control link. Accepting rewrites that link only."""
+    row = ctx.conn.execute(
+        """SELECT id, scenario_id, control_id, status, tef_red, vuln_red, lm_red
+           FROM control_suggestions WHERE id = %s AND org_id = %s FOR UPDATE""", (suggestion_id, ctx.org_id)).fetchone()
+    if not row:
+        raise HTTPException(404, "Suggestion not found")
+    if row["status"] != "pending":
+        raise HTTPException(409, f"This suggestion was already {row['status']}.")
+    sid = str(row["scenario_id"])
+    if approve:
+        d = detail(ctx.conn, ctx.org_id, sid)  # type: ignore[arg-type]
+        if not d:
+            raise HTTPException(404, "Scenario not found")
+        if d["archived"]:
+            raise HTTPException(409, "An archived scenario cannot be changed. Restore it first.")
+        target = str(row["control_id"])
+        if target not in {c["control_id"] for c in d["controls"]}:
+            raise HTTPException(422, "That control is no longer linked to this scenario.")
+        payload = {"name": d["name"], "description": d["description"], "version": d["current_version"],
+                   **{k: d[k] for k in FACTORS},
+                   "controls": [{k: c[k] for k in ("control_id", "tef_red", "vuln_red", "lm_red", "note")}
+                                for c in d["controls"]]}
+        for c in payload["controls"]:
+            if c["control_id"] == target:
+                c["tef_red"], c["vuln_red"], c["lm_red"] = f(row["tef_red"]), f(row["vuln_red"]), f(row["lm_red"])
+        new = save_scenario(ctx, payload, sid, origin="ai_accepted", link_origins={target: "ai_accepted"})
+        ctx.conn.execute(
+            """UPDATE scenario_controls SET origin = 'ai_accepted'
+               WHERE scenario_id = %s AND version = %s AND control_id = %s""",
+            (sid, new["version"], as_uuid(target)))
+    ctx.conn.execute("UPDATE control_suggestions SET status = %s, decided_by = %s, decided_at = now() WHERE id = %s AND org_id = %s",
+                     ("accepted" if approve else "rejected", ctx.user_id, suggestion_id, ctx.org_id))
+    audit(ctx, "ai_control_suggestion_accepted" if approve else "ai_control_suggestion_rejected",
+          {"suggestion_id": suggestion_id, "scenario_id": sid, "control_id": str(row["control_id"])})
+    return list_control_effects(ctx.conn, ctx.org_id, sid) or []  # type: ignore[arg-type]
+
+
+# ---- sources attached to one control in one scenario ----------------------------------------------------------------
+def _link_evidence(conn: psycopg.Connection, org_id: str, sid: str, cid: str) -> list[dict]:
+    rows = conn.execute(
+        """SELECT e.id, e.title, e.url FROM scenario_control_evidence l JOIN evidence e ON e.id = l.evidence_id
+           WHERE l.org_id = %s AND l.scenario_id = %s AND l.control_id = %s ORDER BY e.title""",
+        (org_id, as_uuid(sid), as_uuid(cid))).fetchall()
+    return [{"id": str(r["id"]), "title": r["title"], "url": r["url"]} for r in rows]
+
+
+def attach_control_evidence(ctx: Ctx, sid: str, cid: str, evidence_id: str) -> list[dict]:
+    """Attach one source from the library to one control link. The source stays in the library."""
+    d = detail(ctx.conn, ctx.org_id, sid)  # type: ignore[arg-type]
+    if not d:
+        raise HTTPException(404, "Scenario not found")
+    if as_uuid(cid) not in {c["control_id"] for c in d["controls"]}:
+        raise HTTPException(422, "That control is not linked to this scenario.")
+    ev = ctx.conn.execute("SELECT id FROM evidence WHERE id = %s AND org_id = %s", (as_uuid(evidence_id), ctx.org_id)).fetchone()
+    if not ev:
+        raise HTTPException(404, "Source not found")
+    ctx.conn.execute(
+        """INSERT INTO scenario_control_evidence (org_id, scenario_id, control_id, evidence_id, added_by)
+           VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
+        (ctx.org_id, as_uuid(sid), as_uuid(cid), as_uuid(evidence_id), ctx.user_id))
+    audit(ctx, "control_evidence_attached", {"scenario_id": sid, "control_id": cid, "evidence_id": evidence_id})
+    return _link_evidence(ctx.conn, ctx.org_id, sid, cid)  # type: ignore[arg-type]
+
+
+def detach_control_evidence(ctx: Ctx, sid: str, cid: str, evidence_id: str) -> list[dict]:
+    """Remove one source from one control link. The source stays in the library."""
+    if not detail(ctx.conn, ctx.org_id, sid):  # type: ignore[arg-type]
+        raise HTTPException(404, "Scenario not found")
+    ctx.conn.execute(
+        """DELETE FROM scenario_control_evidence
+           WHERE org_id = %s AND scenario_id = %s AND control_id = %s AND evidence_id = %s""",
+        (ctx.org_id, as_uuid(sid), as_uuid(cid), as_uuid(evidence_id)))
+    audit(ctx, "control_evidence_detached", {"scenario_id": sid, "control_id": cid, "evidence_id": evidence_id})
+    return _link_evidence(ctx.conn, ctx.org_id, sid, cid)  # type: ignore[arg-type]
+
+
+# ---- workbook imports ------------------------------------------------------------------------------------------------
+def _import_job_dict(r: dict, preview: dict | None = None, report: dict | None = None) -> dict:
+    return {"id": r["id"], "filename": r["filename"], "status": r["status"], "step": r["step"],
+            "preview": preview if preview is not None else (r["preview"] if isinstance(r["preview"], dict) else {}),
+            "report": report if report is not None else (r["report"] if isinstance(r["report"], dict) else {}),
+            "created_at": r["created_at"].isoformat(),
+            "imported_at": r["imported_at"].isoformat() if r["imported_at"] else None,
+            "created_by": r["created_by_name"] or r["created_by_email"] or ""}
+
+
+def save_import_job(ctx: Ctx, filename: str, preview: dict) -> dict:
+    """Keep the preview of one upload. Nothing in the register or the library changes here."""
+    row = ctx.conn.execute(
+        """INSERT INTO import_jobs (org_id, filename, preview, created_by) VALUES (%s, %s, %s, %s)
+           RETURNING id""", (ctx.org_id, filename[:255], Jsonb(preview), ctx.user_id)).fetchone()
+    job_id = row["id"]
+    for r in preview.get("rows") or []:
+        ctx.conn.execute(
+            """INSERT INTO import_rows (job_id, org_id, sheet, row_no, kind, status, message, payload)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
+            (job_id, ctx.org_id, str(r.get("sheet") or "")[:200], r.get("row_no"), str(r.get("kind") or "")[:40],
+             r.get("status") or "ok", str(r.get("message") or "")[:2000], Jsonb(r.get("payload") or {})))
+    audit(ctx, "import_previewed", {"job_id": job_id, "filename": filename, "counts": preview.get("counts")})
+    out = get_import_job(ctx.conn, ctx.org_id, int(job_id))  # type: ignore[arg-type]
+    assert out is not None
+    return out
+
+
+def _job_row_sql() -> str:
+    return """SELECT j.*, u.name AS created_by_name, u.email AS created_by_email
+              FROM import_jobs j LEFT JOIN users u ON u.id = j.created_by"""
+
+
+def list_import_jobs(conn: psycopg.Connection, org_id: str) -> list[dict]:
+    rows = conn.execute(_job_row_sql() + " WHERE j.org_id = %s ORDER BY j.created_at DESC, j.id DESC LIMIT 50", (org_id,)).fetchall()
+    out = []
+    for r in rows:
+        preview = r["preview"] if isinstance(r["preview"], dict) else {}
+        out.append({"id": r["id"], "filename": r["filename"], "status": r["status"], "step": r["step"],
+                    "counts": preview.get("counts") or {}, "created_at": r["created_at"].isoformat(),
+                    "imported_at": r["imported_at"].isoformat() if r["imported_at"] else None,
+                    "created_by": r["created_by_name"] or r["created_by_email"] or ""})
+    return out
+
+
+def get_import_job(conn: psycopg.Connection, org_id: str, job_id: int) -> dict | None:
+    r = conn.execute(_job_row_sql() + " WHERE j.id = %s AND j.org_id = %s", (job_id, org_id)).fetchone()
+    return _import_job_dict(r) if r else None
+
+
+def set_import_step(ctx: Ctx, job_id: int, step: int) -> dict:
+    """Remember where the person stopped, so the page can resume at the same step."""
+    cur = ctx.conn.execute("SELECT status FROM import_jobs WHERE id = %s AND org_id = %s FOR UPDATE",
+                           (job_id, ctx.org_id)).fetchone()
+    if not cur:
+        raise HTTPException(404, "Import not found")
+    if cur["status"] != "preview":
+        raise HTTPException(409, "This import is already finished.")
+    ctx.conn.execute("UPDATE import_jobs SET step = %s WHERE id = %s AND org_id = %s", (step, job_id, ctx.org_id))
+    out = get_import_job(ctx.conn, ctx.org_id, job_id)  # type: ignore[arg-type]
+    assert out is not None
+    return out
+
+
+def _valid_ranges(ranges: dict) -> bool:
+    for k in FACTORS:
+        v = ranges.get(k)
+        if not isinstance(v, (list, tuple)) or len(v) != 3:
+            return False
+        try:
+            lo, mid, hi = (float(x) for x in v)
+        except (TypeError, ValueError):
+            return False
+        if not (0 <= lo <= mid <= hi):
+            return False
+    return True
+
+
+def run_import(ctx: Ctx, job_id: int) -> dict:
+    """Apply the preview that a person approved. Settings, then controls, then complete scenarios.
+    A row that does not fit is skipped, with a plain reason. Nothing is overwritten silently."""
+    job = ctx.conn.execute("SELECT * FROM import_jobs WHERE id = %s AND org_id = %s FOR UPDATE",
+                           (job_id, ctx.org_id)).fetchone()
+    if not job:
+        raise HTTPException(404, "Import not found")
+    if job["status"] != "preview":
+        raise HTTPException(409, "This import is already finished.")
+    preview = job["preview"] if isinstance(job["preview"], dict) else {}
+    report = {"settings": 0, "controls_created": 0, "controls_skipped": 0, "scenarios_created": 0,
+              "scenarios_skipped": 0, "items": []}
+
+    clean = {k: v for k, v in (preview.get("settings") or {}).items() if k in DEFAULT_SETTINGS}
+    if clean:
+        st = get_settings(ctx.conn, ctx.org_id)  # type: ignore[arg-type]
+        st.update(clean)
+        save_settings(ctx, st)
+        report["settings"] = len(clean)
+
+    codes = {r["code"].lower() for r in ctx.conn.execute("SELECT code FROM controls WHERE org_id = %s", (ctx.org_id,)).fetchall()}
+    for c in preview.get("controls") or []:
+        code = str(c.get("code") or "").strip()
+        name = str(c.get("name") or "").strip()
+        if not code or not name:
+            report["controls_skipped"] += 1
+            report["items"].append({"kind": "control", "name": code or name or "(no code)", "status": "skipped",
+                                    "message": "The row has no code or no name."})
+            continue
+        if code.lower() in codes:
+            report["controls_skipped"] += 1
+            report["items"].append({"kind": "control", "name": code, "status": "skipped",
+                                    "message": "A control with this code already exists."})
+            continue
+        try:
+            create_control(ctx, {"code": code, "name": name, "description": str(c.get("description") or ""),
+                                 "status": c.get("status") or "not_implemented", "tef_red": _fraction(c, "tef_red"),
+                                 "vuln_red": _fraction(c, "vuln_red"), "lm_red": _fraction(c, "lm_red"),
+                                 "coverage": c.get("coverage"), "cost": c.get("cost")})
+        except HTTPException as e:
+            report["controls_skipped"] += 1
+            report["items"].append({"kind": "control", "name": code, "status": "skipped", "message": str(e.detail)})
+            continue
+        codes.add(code.lower())
+        report["controls_created"] += 1
+        report["items"].append({"kind": "control", "name": code, "status": "created", "message": name})
+
+    scodes = {r["code"].lower() for r in ctx.conn.execute("SELECT code FROM scenarios WHERE org_id = %s", (ctx.org_id,)).fetchall()}
+    for s in preview.get("scenarios") or []:
+        code = str(s.get("code") or "").strip()
+        name = str(s.get("name") or "").strip()
+        ranges = s.get("ranges") if isinstance(s.get("ranges"), dict) else {}
+        if not name or not _valid_ranges(ranges):
+            report["scenarios_skipped"] += 1
+            report["items"].append({"kind": "scenario", "name": code or name or "(no name)", "status": "skipped",
+                                    "message": "The four ranges are not complete or not in order."})
+            continue
+        if code and code.lower() in scodes:
+            report["scenarios_skipped"] += 1
+            report["items"].append({"kind": "scenario", "name": code, "status": "skipped",
+                                    "message": "A scenario with this code already exists."})
+            continue
+        payload = {"code": code or None, "name": name[:200], "description": str(s.get("description") or "")[:2000],
+                   **{k: [float(x) for x in ranges[k]] for k in FACTORS}, "controls": []}
+        try:
+            out = save_scenario(ctx, payload, None, origin="analyst")
+        except HTTPException as e:
+            report["scenarios_skipped"] += 1
+            report["items"].append({"kind": "scenario", "name": code or name, "status": "skipped", "message": str(e.detail)})
+            continue
+        scodes.add(out["code"].lower())
+        report["scenarios_created"] += 1
+        report["items"].append({"kind": "scenario", "name": out["code"], "status": "created", "message": name})
+
+    ctx.conn.execute(
+        """UPDATE import_jobs SET status = 'imported', step = 6, report = %s, imported_at = now()
+           WHERE id = %s AND org_id = %s""", (Jsonb(report), job_id, ctx.org_id))
+    audit(ctx, "import_applied", {"job_id": job_id, "report": {k: v for k, v in report.items() if k != "items"}})
+    out = get_import_job(ctx.conn, ctx.org_id, job_id)  # type: ignore[arg-type]
+    assert out is not None
+    return out
+
+
+# ---- risk candidates (AI proposals for the register) ----------------------------------------------------------------
+def _candidate_dict(r: dict) -> dict:
+    ranges = r["ranges"] if isinstance(r["ranges"], dict) else {}
+    return {"id": r["id"], "name": r["name"], "description": r["description"], "asset": r["asset"],
+            "actor": r["actor"], "relevance": r["relevance"], "control_gap": r["control_gap"],
+            "regulator": r["regulator"], "overlap": r["overlap"],
+            "fills": r["fills"] if isinstance(r["fills"], list) else [],
+            "needs": r["needs"] if isinstance(r["needs"], list) else [],
+            "ranges": ranges, "status": r["status"],
+            "scenario_id": str(r["scenario_id"]) if r["scenario_id"] else None,
+            "overlap_scenario_id": str(r["overlap_scenario_id"]) if r["overlap_scenario_id"] else None,
+            "overlap_code": r.get("overlap_code") or "", "drafted_code": r.get("drafted_code") or "",
+            "created_at": r["created_at"].isoformat(), "created_by": r["created_by_name"] or ""}
+
+
+def _candidate_rows(conn: psycopg.Connection, org_id: str, where: str, params: tuple) -> list[dict]:
+    rows = conn.execute(
+        f"""SELECT rc.*, u.name AS created_by_name, s1.code AS overlap_code, s2.code AS drafted_code
+            FROM risk_candidates rc LEFT JOIN users u ON u.id = rc.created_by
+            LEFT JOIN scenarios s1 ON s1.id = rc.overlap_scenario_id
+            LEFT JOIN scenarios s2 ON s2.id = rc.scenario_id
+            WHERE rc.org_id = %s AND {where} ORDER BY rc.created_at DESC, rc.id DESC LIMIT 100""",
+        (org_id, *params)).fetchall()
+    return [_candidate_dict(r) for r in rows]
+
+
+def list_risk_candidates(conn: psycopg.Connection, org_id: str) -> list[dict]:
+    return _candidate_rows(conn, org_id, "rc.status = 'new'", ())
+
+
+def save_risk_candidates(ctx: Ctx, items: list[dict]) -> list[dict]:
+    """Keep the risks the AI proposed. A person drafts or dismisses each one."""
+    ids: list[int] = []
+    for it in items:
+        args = it.get("args") if isinstance(it.get("args"), dict) else it
+        name = str(args.get("name") or "").strip()[:200]
+        if not name:
+            continue
+        ranges = args.get("ranges") if isinstance(args.get("ranges"), dict) else {
+            k: args.get(k) for k in FACTORS if isinstance(args.get(k), (list, tuple))}
+        relevance = str(args.get("relevance") or "medium").lower()
+        row = ctx.conn.execute(
+            """INSERT INTO risk_candidates (org_id, name, description, asset, actor, relevance, control_gap, regulator,
+                                             overlap, fills, needs, ranges, created_by)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+            (ctx.org_id, name, str(args.get("description") or "")[:2000], str(args.get("asset") or "")[:300],
+             str(args.get("actor") or "")[:300], relevance if relevance in ("high", "medium", "low") else "medium",
+             str(args.get("control_gap") or "")[:1000], str(args.get("regulator") or "")[:500],
+             str(args.get("overlap") or "")[:500], Jsonb(args.get("fills") or []), Jsonb(args.get("needs") or []),
+             Jsonb(ranges), ctx.user_id)).fetchone()
+        ids.append(row["id"])
+    if ids:
+        audit(ctx, "risk_candidates_saved", {"ids": ids, "count": len(ids)})
+    if not ids:
+        return []
+    return _candidate_rows(ctx.conn, ctx.org_id, "rc.id = ANY(%s::bigint[])", (ids,))  # type: ignore[arg-type]
+
+
+def draft_risk_candidate(ctx: Ctx, candidate_id: int) -> dict:
+    """Turn one candidate into a draft scenario. A person asked for this, so the ranges are ai_unreviewed."""
+    row = ctx.conn.execute("SELECT * FROM risk_candidates WHERE id = %s AND org_id = %s FOR UPDATE",
+                           (candidate_id, ctx.org_id)).fetchone()
+    if not row:
+        raise HTTPException(404, "Candidate not found")
+    if row["status"] != "new":
+        raise HTTPException(409, f"This candidate was already {row['status']}.")
+    ranges = row["ranges"] if isinstance(row["ranges"], dict) else {}
+    if not _valid_ranges(ranges):
+        raise HTTPException(422, "The four ranges are not complete or not in order. Dismiss this candidate and ask the AI again.")
+    payload = {"name": str(row["name"])[:200], "description": str(row["description"] or "")[:2000],
+               **{k: [float(x) for x in ranges[k]] for k in FACTORS}, "controls": []}
+    out = save_scenario(ctx, payload, None, origin="ai_unreviewed")
+    ctx.conn.execute("""UPDATE risk_candidates SET status = 'drafted', scenario_id = %s, decided_by = %s, decided_at = now()
+                      WHERE id = %s AND org_id = %s""", (as_uuid(out["id"]), ctx.user_id, candidate_id, ctx.org_id))
+    audit(ctx, "risk_candidate_drafted", {"candidate_id": candidate_id, "scenario_id": out["id"], "code": out["code"]})
+    return out
+
+
+def dismiss_risk_candidate(ctx: Ctx, candidate_id: int) -> dict:
+    """A person dismisses one candidate. No scenario is created."""
+    row = ctx.conn.execute("SELECT status FROM risk_candidates WHERE id = %s AND org_id = %s FOR UPDATE",
+                           (candidate_id, ctx.org_id)).fetchone()
+    if not row:
+        raise HTTPException(404, "Candidate not found")
+    if row["status"] != "new":
+        raise HTTPException(409, f"This candidate was already {row['status']}.")
+    ctx.conn.execute("""UPDATE risk_candidates SET status = 'dismissed', decided_by = %s, decided_at = now()
+                      WHERE id = %s AND org_id = %s""", (ctx.user_id, candidate_id, ctx.org_id))
+    audit(ctx, "risk_candidate_dismissed", {"candidate_id": candidate_id})
+    rows = _candidate_rows(ctx.conn, ctx.org_id, "rc.id = %s", (candidate_id,))  # type: ignore[arg-type]
+    return rows[0] if rows else {"id": candidate_id}

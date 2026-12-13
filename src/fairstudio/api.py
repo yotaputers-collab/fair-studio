@@ -21,7 +21,7 @@ from . import workbook as workbook_reader
 from .auth import Ctx, get_ctx, require_admin, require_analyst
 from .routes import auth_router, orgs_router
 from .routes_data import (assets_router, context_router, controls_router, dashboard_router, evidence_router,
-                          scenarios_router, settings_router)
+                          risk_assessments_router, scenarios_router, settings_router)
 from .engine import ENGINE_VERSION
 
 app = FastAPI(title="FAIR Studio API", version=ENGINE_VERSION)
@@ -96,25 +96,6 @@ def health_db() -> dict:
     except Exception:  # never echo connection details
         raise HTTPException(503, "database is not reachable")
     return {"status": "ok"}
-
-
-# Risk Assessment Endpoints (annual trends)
-class RiskAssessmentIn(BaseModel):
-    scenario_id: str | None = Field(None, max_length=64)
-    year: int = Field(ge=2020, le=2100)
-    risk_score: float = Field(ge=0)
-
-
-@app.post("/api/risk-assessments", status_code=201)
-def create_risk_assessment(body: RiskAssessmentIn, ctx: Ctx = Depends(require_analyst)) -> dict:
-    """Save one annual risk assessment. A person must approve each one."""
-    return store.save_risk_assessment(ctx, ctx.org_id, body.scenario_id, body.year, body.risk_score)
-
-
-@app.get("/api/risk-assessments")
-def get_risk_assessments(ctx: Ctx = Depends(get_ctx)) -> list[dict]:
-    """List all annual risk assessments for this organisation, newest first."""
-    return store.list_risk_assessments(ctx.conn, ctx.org_id)
 
 
 @app.get("/ai/status")

@@ -1,4 +1,4 @@
-import type { AgentTrace, Control, ControlEffect, Dashboard, Health, ImportJob, ImportJobRow, Me, Member, OrgSettings, RiskCandidate, Role, RunRow, SavePayload, SavedRun, ScenarioDetail, ScenarioRow, ScenarioSuggestion } from './types';
+import type { AgentTrace, Control, ControlEffect, Dashboard, Health, ImportJob, ImportJobRow, Me, Member, OrgSettings, RiskAssessment, RiskCandidate, Role, RunRow, SavePayload, SavedRun, ScenarioDetail, ScenarioRow, ScenarioSuggestion } from './types';
 
 export class ApiError extends Error {}
 /** The session has ended (or never started): the person must sign in again. */
@@ -75,6 +75,11 @@ export const listRuns = (id: string) => request<RunRow[]>('GET', `/scenarios/${i
 export const getRun = (id: string, runId: string) => request<SavedRun>('GET', `/scenarios/${id}/runs/${runId}`);
 
 export const getDashboard = (includeDrafts?: boolean) => request<Dashboard>('GET', `/dashboard${includeDrafts === undefined ? '' : `?include_drafts=${includeDrafts}`}`);
+
+// ---- annual risk assessments -----------------------------------------------------------------------------------------
+export const listRiskAssessments = () => request<RiskAssessment[]>('GET', '/risk-assessments');
+export const saveRiskAssessment = (a: { year: number; risk_score: number; note: string }) =>
+  request<RiskAssessment>('POST', '/risk-assessments', a);
 
 export const getCtx = () => request;
 
