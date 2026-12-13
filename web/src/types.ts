@@ -116,9 +116,9 @@ export interface RunRow {
   current: Summary | null; inherent: Summary | null;
 }
 export interface SavedRun extends SimulateResponse { run_id: string; created_at: string; scenario: { id: string; code: string; name: string; version: number } }
-export interface RiskAssessment {
-  id: string; year: number; risk_score: number; note: string; created_at: string;
-  scenario_code: string; scenario_name: string;
+export interface RiskProject {
+  id: string; name: string; year: number; risk_score: number; note: string;
+  created_by: string; created_at: string; updated_at: string;
 }
 export interface DashScenario {
   id: string; code: string; name: string; status: string; version: number; inherent: number; residual: number; effectiveness: number;

@@ -23,27 +23,63 @@ evidence_router = APIRouter(prefix="/evidence", tags=["evidence"])
 dashboard_router = APIRouter(tags=["dashboard"])
 
 
-# ---- risk assessments --------------------------------------------------------------------------------------------
-risk_assessments_router = APIRouter(prefix="/risk-assessments", tags=["risk-assessments"])
+# ---- risk projects -------------------------------------------------------------------------------------------------
+# A project is one complete risk assessment, with a name, for one year.
+risk_projects_router = APIRouter(prefix="/risk-projects", tags=["risk-projects"])
 
 
-class RiskAssessmentIn(BaseModel):
-    scenario_id: str | None = Field(default=None, max_length=64)
-    year: int = Field(ge=2020, le=2100)
+class RiskProjectIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    year: int = Field(ge=2000, le=2100)
     risk_score: float = Field(ge=0)
     note: str = Field(default="", max_length=1000)
 
+    @field_validator("name")
+    @classmethod
+    def name_not_blank(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("must not be blank")
+        return v
 
-@risk_assessments_router.post("", status_code=201)
-def create_risk_assessment(body: RiskAssessmentIn, ctx: Ctx = Depends(require_analyst)) -> dict:
-    """Save one annual risk assessment. A person must approve each one."""
-    return store.save_risk_assessment(ctx, ctx.org_id, body.scenario_id, body.year, body.risk_score, body.note)
+
+class RiskProjectPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    year: int | None = Field(default=None, ge=2000, le=2100)
+    risk_score: float | None = Field(default=None, ge=0)
+    note: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("name")
+    @classmethod
+    def name_not_blank(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        v = v.strip()
+        if not v:
+            raise ValueError("must not be blank")
+        return v
 
 
-@risk_assessments_router.get("")
-def list_risk_assessments(ctx: Ctx = Depends(get_ctx)) -> list[dict]:
-    """List all annual risk assessments for this organisation, newest first."""
-    return store.list_risk_assessments(ctx.conn, ctx.org_id)
+@risk_projects_router.post("", status_code=201)
+def create_risk_project(body: RiskProjectIn, ctx: Ctx = Depends(require_analyst)) -> dict:
+    """Save one risk project. A person must approve each one."""
+    return store.create_risk_project(ctx, body.name, body.year, body.risk_score, body.note)
+
+
+@risk_projects_router.get("")
+def list_risk_projects(ctx: Ctx = Depends(get_ctx)) -> list[dict]:
+    """Every project of this organisation, newest year first. The trends report reads them."""
+    return store.list_risk_projects(ctx.conn, ctx.org_id)
+
+
+@risk_projects_router.patch("/{project_id}")
+def update_risk_project(project_id: str, body: RiskProjectPatch, ctx: Ctx = Depends(require_analyst)) -> dict:
+    return store.update_risk_project(ctx, project_id, body.model_dump(exclude_unset=True))
+
+
+@risk_projects_router.delete("/{project_id}")
+def delete_risk_project(project_id: str, ctx: Ctx = Depends(require_analyst)) -> dict:
+    return store.delete_risk_project(ctx, project_id)
 
 
 # ---- settings ------------------------------------------------------------------------------------------------------

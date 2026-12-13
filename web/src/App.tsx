@@ -12,6 +12,7 @@ import ControlLibrary from './ControlLibrary';
 import Dashboard from './Dashboard';
 import Members, { ROLE_LABEL } from './Members';
 import ReportsPage from './ReportsPage';
+import RiskProjectsPage from './RiskProjectsPage';
 import RiskTrendsPage from './RiskTrendsPage';
 import RiskRegister from './RiskRegister';
 import Scenarios from './Scenarios';
@@ -20,7 +21,7 @@ import SetupImportPage from './SetupImportPage';
 import type { Me } from './types';
 
 type State = { status: 'loading' } | { status: 'out' } | { status: 'error'; message: string } | { status: 'in'; me: Me };
-type Page = 'dashboard' | 'scenarios' | 'context' | 'library' | 'register' | 'evidence' | 'agent' | 'reports' | 'trends' | 'help'
+type Page = 'dashboard' | 'scenarios' | 'context' | 'library' | 'register' | 'evidence' | 'agent' | 'reports' | 'projects' | 'trends' | 'help'
   | 'setup' | 'proposals' | 'settings' | 'ai' | 'people' | 'password';
 
 export default function App() {
@@ -83,6 +84,7 @@ export default function App() {
         <button className={`nv${page === 'evidence' ? ' on' : ''}`} onClick={() => go('evidence')}>Evidence library</button>
         <button className={`nv${page === 'agent' ? ' on' : ''}`} onClick={() => go('agent')}>Agent workspace</button>
         <button className={`nv${page === 'reports' ? ' on' : ''}`} onClick={() => go('reports')}>Reports</button>
+        <button className={`nv${page === 'projects' ? ' on' : ''}`} onClick={() => go('projects')}>Risk projects</button>
         <button className={`nv${page === 'trends' ? ' on' : ''}`} onClick={() => go('trends')}>Risk trends</button>
         <button className={`nv${page === 'people' ? ' on' : ''}`} onClick={() => go('people')} disabled={!isAdmin} title={isAdmin ? '' : 'Admins only'}>Org &amp; users</button>
         <button className={`nv${page === 'help' ? ' on' : ''}`} onClick={() => go('help')}>Help &amp; guides</button>
@@ -110,7 +112,8 @@ export default function App() {
         {page === 'evidence' && <EvidenceLibraryPage onSessionEnded={signedOut} />}
         {page === 'agent' && <AgentWorkspace canEdit={canEdit} onSessionEnded={signedOut} goProposals={() => go('proposals')} />}
         {page === 'reports' && <ReportsPage onSessionEnded={signedOut} />}
-        {page === 'trends' && <RiskTrendsPage canEdit={canEdit} onSessionEnded={signedOut} />}
+        {page === 'projects' && <RiskProjectsPage canEdit={canEdit} onSessionEnded={signedOut} />}
+        {page === 'trends' && <RiskTrendsPage onSessionEnded={signedOut} goProjects={() => go('projects')} />}
         {page === 'setup' && isAdmin && <SetupImportPage onSessionEnded={signedOut} goScenarios={() => go('scenarios')} />}
         {page === 'help' && <HelpPanel onClose={() => go('dashboard')} onAgent={() => go('agent')} onSetup={() => go(isAdmin ? 'setup' : 'context')} />}
         {page === 'proposals' && canEdit && <AiProposalsPage canEdit={canEdit} onSessionEnded={signedOut} />}

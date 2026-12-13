@@ -1,4 +1,4 @@
-import type { AgentTrace, Control, ControlEffect, Dashboard, Health, ImportJob, ImportJobRow, Me, Member, OrgSettings, RiskAssessment, RiskCandidate, Role, RunRow, SavePayload, SavedRun, ScenarioDetail, ScenarioRow, ScenarioSuggestion } from './types';
+import type { AgentTrace, Control, ControlEffect, Dashboard, Health, ImportJob, ImportJobRow, Me, Member, OrgSettings, RiskCandidate, RiskProject, Role, RunRow, SavePayload, SavedRun, ScenarioDetail, ScenarioRow, ScenarioSuggestion } from './types';
 
 export class ApiError extends Error {}
 /** The session has ended (or never started): the person must sign in again. */
@@ -76,10 +76,13 @@ export const getRun = (id: string, runId: string) => request<SavedRun>('GET', `/
 
 export const getDashboard = (includeDrafts?: boolean) => request<Dashboard>('GET', `/dashboard${includeDrafts === undefined ? '' : `?include_drafts=${includeDrafts}`}`);
 
-// ---- annual risk assessments -----------------------------------------------------------------------------------------
-export const listRiskAssessments = () => request<RiskAssessment[]>('GET', '/risk-assessments');
-export const saveRiskAssessment = (a: { year: number; risk_score: number; note: string }) =>
-  request<RiskAssessment>('POST', '/risk-assessments', a);
+// ---- risk projects: one complete assessment each, for one year -------------------------------------------------------
+export interface RiskProjectInput { name: string; year: number; risk_score: number; note: string }
+export const listRiskProjects = () => request<RiskProject[]>('GET', '/risk-projects');
+export const createRiskProject = (p: RiskProjectInput) => request<RiskProject>('POST', '/risk-projects', p);
+export const updateRiskProject = (id: string, p: Partial<RiskProjectInput>) =>
+  request<RiskProject>('PATCH', `/risk-projects/${id}`, p);
+export const deleteRiskProject = (id: string) => request<{ status: string }>('DELETE', `/risk-projects/${id}`);
 
 export const getCtx = () => request;
 

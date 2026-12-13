@@ -202,38 +202,63 @@ def update_control(ctx: Ctx, cid: str, patch: dict) -> dict:
     return get_control(ctx.conn, ctx.org_id, cid)  # type: ignore[arg-type,return-value]
 
 
-# ---- risk assessments ----------------------------------------------------------------------------------------------
-def save_risk_assessment(ctx: Ctx, org_id: str, scenario_id: str | None, year: int, risk_score: float,
-                         note: str = "") -> dict:
-    """Save one annual risk assessment for this organisation.
-    A person must approve each one: the AI never saves a value by itself.
-    One assessment per year: a second save for the same year replaces the earlier one."""
+# ---- risk projects -------------------------------------------------------------------------------------------------
+# A project is one complete risk assessment, with a name, for one year.
+# The trends report groups projects by year. A person saves every score: the AI never writes one.
+def _project_dict(r: dict) -> dict:
+    return {"id": str(r["id"]), "name": r["name"], "year": r["year"], "risk_score": float(r["risk_score"]),
+            "note": r["note"] or "", "created_by": r.get("created_by_name") or "",
+            "created_at": r["created_at"].isoformat(), "updated_at": r["updated_at"].isoformat()}
+
+
+_PROJECT_SELECT = """SELECT p.id, p.name, p.year, p.risk_score, p.note, p.created_at, p.updated_at, u.name AS created_by_name
+                     FROM risk_projects p LEFT JOIN users u ON u.id = p.created_by"""
+
+
+def list_risk_projects(conn: psycopg.Connection, org_id: str) -> list[dict]:
+    """Every project of this organisation, newest year first."""
+    rows = conn.execute(f"{_PROJECT_SELECT} WHERE p.org_id = %s ORDER BY p.year DESC, p.name", (org_id,)).fetchall()
+    return [_project_dict(r) for r in rows]
+
+
+def get_risk_project(conn: psycopg.Connection, org_id: str, pid: str) -> dict | None:
+    r = conn.execute(f"{_PROJECT_SELECT} WHERE p.id = %s AND p.org_id = %s", (as_uuid(pid), org_id)).fetchone()
+    return _project_dict(r) if r else None
+
+
+def create_risk_project(ctx: Ctx, name: str, year: int, risk_score: float, note: str = "") -> dict:
+    """Save one risk project: a complete assessment with a name and a year."""
     row = ctx.conn.execute(
-        """INSERT INTO risk_assessments (org_id, year, risk_score, scenario_id, note)
-           VALUES (%s, %s, %s, %s, %s)
-           ON CONFLICT (org_id, year) DO UPDATE
-             SET risk_score = EXCLUDED.risk_score, scenario_id = EXCLUDED.scenario_id,
-                 note = EXCLUDED.note, created_at = now()
-           RETURNING id, year, risk_score, note, created_at""",
-        (org_id, year, risk_score, as_uuid(scenario_id) if scenario_id else None, note[:1000])).fetchone()
-    audit(ctx, "risk_assessment_saved", {"year": year, "risk_score": risk_score, "note": note,
-                                          "scenario_id": scenario_id or ""})
-    return {"id": str(row["id"]), "year": row["year"], "risk_score": float(row["risk_score"]),
-            "note": row["note"], "created_at": row["created_at"].isoformat()}
+        """INSERT INTO risk_projects (org_id, name, year, risk_score, note, created_by)
+           VALUES (%s, %s, %s, %s, %s, %s) RETURNING id""",
+        (ctx.org_id, name, year, risk_score, note, ctx.user_id)).fetchone()
+    audit(ctx, "risk_project_created", {"project_id": str(row["id"]), "name": name, "year": year,  # type: ignore[index]
+                                        "risk_score": risk_score})
+    return get_risk_project(ctx.conn, ctx.org_id, str(row["id"]))  # type: ignore[index,return-value]
 
 
-def list_risk_assessments(conn: psycopg.Connection, org_id: str) -> list[dict]:
-    """List all risk assessments for this organisation, newest year first."""
-    rows = conn.execute(
-        """SELECT ra.id, ra.year, ra.risk_score, ra.note, ra.created_at,
-                  s.code AS scenario_code, s.name AS scenario_name
-           FROM risk_assessments ra LEFT JOIN scenarios s ON ra.scenario_id = s.id AND ra.org_id = s.org_id
-           WHERE ra.org_id = %s ORDER BY ra.year DESC""", (org_id,)).fetchall()
-    return [{"id": r["id"], "year": r["year"], "risk_score": float(r["risk_score"]),
-             "note": r["note"] or "", "created_at": r["created_at"].isoformat(),
-             "scenario_code": r.get("scenario_code", "") or "",
-             "scenario_name": r.get("scenario_name", "") or ""}
-            for r in rows]
+def update_risk_project(ctx: Ctx, pid: str, patch: dict) -> dict:
+    cur = get_risk_project(ctx.conn, ctx.org_id, pid)
+    if not cur:
+        raise HTTPException(404, "Project not found")
+    new = {**cur, **patch}
+    ctx.conn.execute(
+        """UPDATE risk_projects SET name = %s, year = %s, risk_score = %s, note = %s, updated_at = now()
+           WHERE id = %s AND org_id = %s""",
+        (new["name"], new["year"], new["risk_score"], new["note"], as_uuid(pid), ctx.org_id))
+    audit(ctx, "risk_project_updated", {"project_id": pid, "name": new["name"], "year": new["year"],
+                                        "risk_score": new["risk_score"],
+                                        "changed": sorted(k for k in patch if patch[k] != cur.get(k))})
+    return get_risk_project(ctx.conn, ctx.org_id, pid)  # type: ignore[return-value]
+
+
+def delete_risk_project(ctx: Ctx, pid: str) -> dict:
+    cur = get_risk_project(ctx.conn, ctx.org_id, pid)
+    if not cur:
+        raise HTTPException(404, "Project not found")
+    ctx.conn.execute("DELETE FROM risk_projects WHERE id = %s AND org_id = %s", (as_uuid(pid), ctx.org_id))
+    audit(ctx, "risk_project_deleted", {"project_id": pid, "name": cur["name"], "year": cur["year"]})
+    return {"status": "deleted"}
 
 
 # ---- scenarios ------------------------------------------------------------------------------------------------------
