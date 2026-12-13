@@ -832,4 +832,4 @@ def decide_suggestion(ctx: Ctx, suggestion_id: int, approve: bool) -> list[dict]
                                       "confidence": row["confidence"], "reason": "suggestion accepted by a person"})
     ctx.conn.execute("UPDATE ai_suggestions SET status = %s, decided_by = %s, decided_at = now() WHERE id = %s AND org_id = %s",
                      ("accepted" if approve else "rejected", ctx.user_id, suggestion_id, ctx.org_id))
-    audit(ctx, "ai_suggestion_accepted" if approve else "ai_suggestion_rejected",
+    audit(ctx, "ai_suggestion_accepted" if approve else "ai_suggestion_rejected", {})
