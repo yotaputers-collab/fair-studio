@@ -23,6 +23,28 @@ evidence_router = APIRouter(prefix="/evidence", tags=["evidence"])
 dashboard_router = APIRouter(tags=["dashboard"])
 
 
+# ---- risk assessments --------------------------------------------------------------------------------------------
+risk_assessments_router = APIRouter(prefix="/risk-assessments", tags=["risk-assessments"])
+
+
+class RiskAssessmentIn(BaseModel):
+    scenario_id: str | None = Field(default=None, max_length=64)
+    year: int = Field(ge=2020, le=2100)
+    risk_score: float = Field(ge=0)
+
+
+@risk_assessments_router.post("", status_code=201)
+def create_risk_assessment(body: RiskAssessmentIn, ctx: Ctx = Depends(require_analyst)) -> dict:
+    """Save one annual risk assessment. A person must approve each one."""
+    return store.save_risk_assessment(ctx, ctx.org_id, body.scenario_id, body.year, body.risk_score)
+
+
+@risk_assessments_router.get("")
+def list_risk_assessments(ctx: Ctx = Depends(get_ctx)) -> list[dict]:
+    """List all annual risk assessments for this organisation, newest first."""
+    return store.list_risk_assessments(ctx.conn, ctx.org_id)
+
+
 # ---- settings ------------------------------------------------------------------------------------------------------
 class SettingsIn(BaseModel):
     appetite_annual: float = Field(ge=0, le=1e15)

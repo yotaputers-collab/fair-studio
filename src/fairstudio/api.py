@@ -47,6 +47,7 @@ app.include_router(controls_router)
 app.include_router(scenarios_router)
 app.include_router(evidence_router)
 app.include_router(dashboard_router)
+app.include_router(risk_assessments_router)
 
 
 class ControlIn(BaseModel):
@@ -95,6 +96,25 @@ def health_db() -> dict:
     except Exception:  # never echo connection details
         raise HTTPException(503, "database is not reachable")
     return {"status": "ok"}
+
+
+# Risk Assessment Endpoints (annual trends)
+class RiskAssessmentIn(BaseModel):
+    scenario_id: str | None = Field(None, max_length=64)
+    year: int = Field(ge=2020, le=2100)
+    risk_score: float = Field(ge=0)
+
+
+@app.post("/api/risk-assessments", status_code=201)
+def create_risk_assessment(body: RiskAssessmentIn, ctx: Ctx = Depends(require_analyst)) -> dict:
+    """Save one annual risk assessment. A person must approve each one."""
+    return store.save_risk_assessment(ctx, ctx.org_id, body.scenario_id, body.year, body.risk_score)
+
+
+@app.get("/api/risk-assessments")
+def get_risk_assessments(ctx: Ctx = Depends(get_ctx)) -> list[dict]:
+    """List all annual risk assessments for this organisation, newest first."""
+    return store.list_risk_assessments(ctx.conn, ctx.org_id)
 
 
 @app.get("/ai/status")
@@ -148,30 +168,24 @@ def put_ai_settings(body: AiSettingsIn, ctx: Ctx = Depends(require_admin)) -> di
 
 class SuggestIn(BaseModel):
     scenario_id: str = Field(min_length=1, max_length=64)
-    # inputs: the four risk ranges. controls: which NIST controls to add. control_effect: the effect of one control.
     focus: Literal["inputs", "controls", "control_effect"] = "inputs"
     control_id: str | None = Field(default=None, max_length=64)
 
 
-# A suggestion run must end well before the 120 s web proxy timeout, so the page gets a real error, not a cut-off.
 SUGGEST_BUDGET_SECONDS = 90
 SUGGEST_CALL_SECONDS = 40
 SUGGEST_MAX_STEPS = 3
 
 
 def _scenario_prompt(d: dict, basis: dict | None = None) -> str:
-    """The message the agent reads: the scenario as it is now, the organisation it belongs to, and what to do."""
     def triple(key: str) -> str:
         v = d.get(key)
         return " / ".join(f"{x:g}" for x in v) if isinstance(v, list) and len(v) == 3 else "not set"
-
     basis = basis or {}
     org = basis.get("context") or {}
     assets = basis.get("assets") or []
-
     def fact(key: str) -> str:
         return str(org.get(key) or "not recorded")
-
     asset_lines = [f"  - {a.get('name', '')} (criticality: {a.get('criticality') or 'not set'}; "
                    f"data held: {a.get('data_held') or 'not set'}; exposure: {a.get('exposure') or 'not set'}"
                    + (f"; notes: {a['notes']}" if a.get("notes") else "") + ")" for a in assets]
@@ -213,11 +227,9 @@ def _scenario_prompt(d: dict, basis: dict | None = None) -> str:
 
 
 INPUT_FACTORS = ("tef", "vuln", "primary", "secondary")
-INPUT_METHOD = "The AI compared your range with your organisation context, the assets you listed and this scenario. Check the sources before you accept."
 
 
 def _factor_in(target: object) -> str | None:
-    """Read the factor from a suggestion target such as "SCN-01.vuln" or "vuln"."""
     words = re.split(r"[^a-z0-9]+", str(target).lower())
     for key in INPUT_FACTORS:
         if key in words:
@@ -239,9 +251,68 @@ def _confidence(value: object) -> str:
     return c if c in ("high", "medium", "low") else "low"
 
 
+def _org_block(basis: dict) -> list[str]:
+    org = basis.get("context") or {}
+    assets = basis.get("assets") or []
+    def fact(key: str) -> str:
+        return str(org.get(key) or "not recorded")
+    asset_lines = [f"  - {a.get('name', '')} (criticality: {a.get('criticality') or 'not set'}; "
+                   f"data held: {a.get('data_held') or 'not set'}; exposure: {a.get('exposure') or 'not set'}"
+                   + (f"; notes: {a['notes']}" if a.get("notes") else "") + ")" for a in assets]
+    return ["Organisation context:",
+            f"  sector: {fact('sector')}",
+            f"  size: {fact('size_band')}",
+            f"  countries: {fact('countries')}",
+            f"  rules and regulators that apply: {fact('regulations')}",
+            f"  what it cannot afford to lose: {fact('crown_jewels')}",
+            f"  other background: {fact('notes')}",
+            "Assets it depends on:",
+            *(asset_lines or ["  (none recorded yet)"])]
+
+
+def _controls_prompt(d: dict, basis: dict) -> str:
+    existing = d.get("controls") or []
+    have = ", ".join(f"{c.get('code', '')} {c.get('name', '')}".strip() for c in existing) or "none"
+    short = nist.pick(f"{d.get('name', '')} {d.get('description', '')} {d.get('name', '')}", 8)
+    def pct(value: object) -> str:
+        try:
+            return f"{float(value):.0%}"
+        except (TypeError, ValueError):
+            return "not set"
+    rows = [f"  - {c['id']} {c['name']} ({c['family']}): starting effect fewer attempts {_pct(c['tef_red'])}, "
+            f"fewer successes {_pct(c['vuln_red'])}, smaller loss {_pct(c['lm_red'])}. {c['why']}" for c in short]
+    return "\n".join([
+        f"Scenario {d.get('code', '')}: {d.get('name', '')}".strip(),
+        f"Description: {d.get('description') or 'none'}".strip(),
+        "",
+        *_org_block(basis),
+        "",
+        f"Controls already in the library: {have}",
+        "",
+        "NIST SP 800-53 Rev 5 controls that often fit this kind of scenario (effect is the share of risk removed):",
+        *rows,
+        "",
+        "Task: choose at most three controls from this list that this organisation most needs for this scenario, and "
+        "that it does not already have. Set the effect from the organisation context and the assets above, not from "
+        "the starting effect alone: give a larger effect only when the context supports it. Give one short reason for "
+        "each one. If the context or the asset list is thin, say which facts to add first and set confidence to low. "
+        "A person approves each proposal, so you never change data yourself. Finish with a say action that explains "
+        "your answer in plain words.",
+        "",
+        "control.propose_add args: {\"code\": \"IA-2\", \"name\": \"<control name>\", \"description\": "
+        "\"<one line>\", \"tef_red\": 0.0, \"vuln_red\": 0.4, \"lm_red\": 0.1, \"reason\": \"<one line>\"}. "
+        "The three values are shares between 0 and 1.",
+    ])
+
+
+def _pct(value: object) -> str:
+    try:
+        return f"{float(value):.0%}"
+    except (TypeError, ValueError):
+        return "not set"
+
+
 def _control_effect_item(control: dict, proposals: list[dict]) -> dict | None:
-    """Turn the agent's control-effect proposal into one stored suggestion row. The AI gives no range here, so the
-    confidence is low and the gap says that no source was given."""
     for ch in proposals:
         args = ch.get("args") if isinstance(ch.get("args"), dict) else {}
         if ch.get("tool") != "control.propose_change" or str(args.get("control_id", "")) != str(control.get("id", "")):
@@ -261,8 +332,6 @@ def _control_effect_item(control: dict, proposals: list[dict]) -> dict | None:
 
 
 def _input_suggestion_rows(d: dict, out: object, proposals: list[dict]) -> list[dict]:
-    """One row per factor: the range, its confidence, its sources, its gap and its method.
-    Values the model proposed through a write tool are included when no suggestion carried the same factor."""
     rows: dict[str, dict] = {}
     for s in getattr(out, "suggestions", []):
         factor = _factor_in(getattr(s, "target", ""))
@@ -291,68 +360,7 @@ def _input_suggestion_rows(d: dict, out: object, proposals: list[dict]) -> list[
     return [rows[k] for k in INPUT_FACTORS if k in rows]
 
 
-def _pct(value: object) -> str:
-    try:
-        return f"{float(value):.0%}"  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return "not set"
-
-
-def _org_block(basis: dict) -> list[str]:
-    """The organisation facts the model must judge against. Shared by every suggestion prompt."""
-    org = basis.get("context") or {}
-    assets = basis.get("assets") or []
-
-    def fact(key: str) -> str:
-        return str(org.get(key) or "not recorded")
-
-    asset_lines = [f"  - {a.get('name', '')} (criticality: {a.get('criticality') or 'not set'}; "
-                   f"data held: {a.get('data_held') or 'not set'}; exposure: {a.get('exposure') or 'not set'}"
-                   + (f"; notes: {a['notes']}" if a.get("notes") else "") + ")" for a in assets]
-    return ["Organisation context:",
-            f"  sector: {fact('sector')}",
-            f"  size: {fact('size_band')}",
-            f"  countries: {fact('countries')}",
-            f"  rules and regulators that apply: {fact('regulations')}",
-            f"  what it cannot afford to lose: {fact('crown_jewels')}",
-            f"  other background: {fact('notes')}",
-            "Assets it depends on:",
-            *(asset_lines or ["  (none recorded yet)"])]
-
-
-def _controls_prompt(d: dict, basis: dict) -> str:
-    """Ask for NIST controls worth adding, with an effect for this organisation and this scenario."""
-    existing = d.get("controls") or []
-    have = ", ".join(f"{c.get('code', '')} {c.get('name', '')}".strip() for c in existing) or "none"
-    short = nist.pick(f"{d.get('name', '')} {d.get('description', '')} {d.get('name', '')}", 8)
-    rows = [f"  - {c['id']} {c['name']} ({c['family']}): starting effect fewer attempts {_pct(c['tef_red'])}, "
-            f"fewer successes {_pct(c['vuln_red'])}, smaller loss {_pct(c['lm_red'])}. {c['why']}" for c in short]
-    return "\n".join([
-        f"Scenario {d.get('code', '')}: {d.get('name', '')}".strip(),
-        f"Description: {d.get('description') or 'none'}".strip(),
-        "",
-        *_org_block(basis),
-        "",
-        f"Controls already in the library: {have}",
-        "",
-        "NIST SP 800-53 Rev 5 controls that often fit this kind of scenario (effect is the share of risk removed):",
-        *rows,
-        "",
-        "Task: choose at most three controls from this list that this organisation most needs for this scenario, and "
-        "that it does not already have. Set the effect from the organisation context and the assets above, not from "
-        "the starting effect alone: give a larger effect only when the context supports it. Give one short reason for "
-        "each one. If the context or the asset list is thin, say which facts to add first and set confidence to low. "
-        "A person approves each proposal, so you never change data yourself. Finish with a say action that explains "
-        "your answer in plain words.",
-        "",
-        "control.propose_add args: {\"code\": \"IA-2\", \"name\": \"<control name>\", \"description\": "
-        "\"<one line>\", \"tef_red\": 0.0, \"vuln_red\": 0.4, \"lm_red\": 0.1, \"reason\": \"<one line>\"}. "
-        "The three values are shares between 0 and 1.",
-    ])
-
-
 def _agent_prompt(basis: dict, register: list[dict], controls: list[dict], d: dict | None, question: str) -> str:
-    """A free question from the agent workspace, with the organisation's own facts attached."""
     names = [f"  - {r['code']}: {r['name']}" for r in register] or ["  (none yet)"]
     have = ", ".join(f"{c['code']} {c['name']} ({c['status']})" for c in controls) or "none"
     lines = ["You are the FAIR Studio assistant for this organisation. Answer in plain words, with short sentences.",
@@ -372,7 +380,6 @@ def _agent_prompt(basis: dict, register: list[dict], controls: list[dict], d: di
 
 
 def _agent_trace(events: list[dict]) -> list[dict]:
-    """A short run trace for the page. Only the fields the page shows, never the whole audit record."""
     keep = {"run_started", "tool_run", "change_proposed", "suggestion", "suggestion_rejected", "tool_denied", "run_finished"}
     return [{"type": e["type"], "tool": str(e.get("tool") or ""), "target": str(e.get("target") or ""),
              "reason": str(e.get("reason") or ""), "ts": str(e.get("ts") or "")}
@@ -380,10 +387,9 @@ def _agent_trace(events: list[dict]) -> list[dict]:
 
 
 def _risks_prompt(basis: dict, register: list[dict], controls: list[dict]) -> str:
-    """Ask which risks this organisation should assess, with the reasons and the gaps."""
     assets = basis.get("assets") or []
     names = [f"  - {r['code']}: {r['name']}" for r in register] or ["  (none yet)"]
-    have = ", ".join(f"{c['code']} {c['name']}" for c in controls) or "none"
+    have = ", ".join(f"{c['code']} {c['name']} ({c['status']})" for c in controls) or "none"
     short = nist.pick(" ".join(str(a.get("name", "")) for a in assets) + " " +
                       str((basis.get("context") or {}).get("sector", "")), 6)
     rows = [f"  - {c['id']} {c['name']} ({c['family']}): {c['why']}" for c in short]
@@ -409,8 +415,7 @@ def _risks_prompt(basis: dict, register: list[dict], controls: list[dict]) -> st
         "",
         "Call this tool once per risk. A person drafts or dismisses each one, so you never create a scenario yourself.",
         "risk.propose_candidate args: {\"name\": \"<short name>\", \"description\": \"<one line>\", \"asset\": \"<asset name>\", "
-        "\"actor\": \"<threat actor>\", \"relevance\": \"high|medium|low\", \"control_gap\": \"<one line>\", "
-        "\"regulator\": \"<rule or regulator, or none found>\", \"overlap\": \"<register code and why, or none>\", "
+        "\"actor\": \"<threat actor>\", \"relevance\": \"high|medium|low\", \"control_gap\": \"<one line>\", \"regulator\": \"<rule or regulator, or none found>\", \"overlap\": \"<register code and why, or none>\", "
         "\"fills\": [\"tef\", \"vuln\"], \"needs\": [\"<missing data>\"], \"tef\": [min, likely, max], "
         "\"vuln\": [min, likely, max], \"primary\": [min, likely, max], \"secondary\": [min, likely, max]}",
         "Finish with a say action that explains your answer in plain words.",
@@ -418,7 +423,6 @@ def _risks_prompt(basis: dict, register: list[dict], controls: list[dict]) -> st
 
 
 def _control_effect_prompt(d: dict, basis: dict, control: dict) -> str:
-    """Ask for better risk-reduction values for one control that already exists."""
     return "\n".join([
         f"Control {control.get('code', '')}: {control.get('name', '')} (status {control.get('status', '')})".strip(),
         f"Description: {control.get('description') or 'none'}",
@@ -443,9 +447,11 @@ def _control_effect_prompt(d: dict, basis: dict, control: dict) -> str:
     ])
 
 
+INPUT_METHOD = "The AI compared your range with your organisation context, the assets you listed and this scenario. Check the sources before you accept."
+
+
 @app.get("/ai/nist-controls")
 def nist_controls(scenario_id: str | None = None, ctx: Ctx = Depends(get_ctx)) -> list[dict]:
-    """A short list of NIST controls that fit one scenario, or the first controls of the catalogue."""
     text = ""
     if scenario_id:
         d = store.detail(ctx.conn, ctx.org_id, scenario_id)  # type: ignore[arg-type]
@@ -461,7 +467,6 @@ class AgentAskIn(BaseModel):
 
 @app.post("/api/agent/ask")
 def agent_ask(body: AgentAskIn, ctx: Ctx = Depends(require_analyst)) -> dict:
-    """One question for the agent. It reads the organisation's facts, may propose changes for a person, and explains."""
     basis = store.context_basis(ctx.conn, ctx.org_id)  # type: ignore[arg-type]
     register = store.list_scenarios(ctx.conn, ctx.org_id, False)  # type: ignore[arg-type]
     controls = store.list_controls(ctx.conn, ctx.org_id, False)  # type: ignore[arg-type]
@@ -477,8 +482,6 @@ def agent_ask(body: AgentAskIn, ctx: Ctx = Depends(require_analyst)) -> dict:
     tools = default_registry()
 
     def lookup(actor: Actor, query: str = "", id: str | None = None, control_id: str | None = None, code: str | None = None) -> list[dict]:
-        """Find controls in the library that match the words in query, or a single control by id or code."""
-        # Resolve the aliases: models use id, control_id or code. A person gets the same result.
         want_id = id or control_id
         words = set(re.findall(r"[a-z0-9-]+", query.lower()))
         if code:
@@ -522,7 +525,6 @@ def agent_ask(body: AgentAskIn, ctx: Ctx = Depends(require_analyst)) -> dict:
 
 @app.post("/ai/suggest-risks")
 def ai_suggest_risks(ctx: Ctx = Depends(require_analyst)) -> dict:
-    """Propose risks worth assessing. Nothing is created here: a person drafts or dismisses each candidate."""
     basis = store.context_basis(ctx.conn, ctx.org_id)  # type: ignore[arg-type]
     register = store.list_scenarios(ctx.conn, ctx.org_id, False)  # type: ignore[arg-type]
     controls = store.list_controls(ctx.conn, ctx.org_id, False)  # type: ignore[arg-type]
@@ -553,25 +555,21 @@ def ai_suggest_risks(ctx: Ctx = Depends(require_analyst)) -> dict:
 
 @app.get("/risk-candidates")
 def list_risk_candidates(ctx: Ctx = Depends(get_ctx)) -> list[dict]:
-    """The risks the AI proposed, newest first. Drafted and dismissed ones stay for the record."""
     return store.list_risk_candidates(ctx.conn, ctx.org_id)  # type: ignore[arg-type]
 
 
 @app.post("/risk-candidates/{candidate_id}/draft", status_code=201)
 def draft_risk_candidate(candidate_id: int, ctx: Ctx = Depends(require_analyst)) -> dict:
-    """Turn one candidate into a draft scenario. Its four ranges stay ai_unreviewed until a person checks them."""
     return store.draft_risk_candidate(ctx, candidate_id)
 
 
 @app.post("/risk-candidates/{candidate_id}/dismiss")
 def dismiss_risk_candidate(candidate_id: int, ctx: Ctx = Depends(require_analyst)) -> dict:
-    """Throw one candidate away. Nothing is created."""
     return store.dismiss_risk_candidate(ctx, candidate_id)
 
 
 @app.get("/scenarios/{scenario_id}/health")
 def scenario_health(scenario_id: str, ctx: Ctx = Depends(get_ctx)) -> dict:
-    """Deterministic checks on one scenario. Fix items block submission. Code decides these, not the AI."""
     out = store.health(ctx.conn, ctx.org_id, scenario_id)  # type: ignore[arg-type]
     if out is None:
         raise HTTPException(404, "Scenario not found")
@@ -580,7 +578,6 @@ def scenario_health(scenario_id: str, ctx: Ctx = Depends(get_ctx)) -> dict:
 
 @app.post("/ai/suggest")
 def ai_suggest(body: SuggestIn, ctx: Ctx = Depends(require_analyst)) -> dict:
-    """Run the agent on one scenario and return its suggestions, with the basis for each one."""
     d = store.detail(ctx.conn, ctx.org_id, body.scenario_id)  # type: ignore[arg-type]
     if not d:
         raise HTTPException(404, "Scenario not found")
@@ -604,13 +601,12 @@ def ai_suggest(body: SuggestIn, ctx: Ctx = Depends(require_analyst)) -> dict:
     except providers.ProviderNotConfigured as e:
         raise HTTPException(400, str(e))
     found = load_skills(os.environ.get("SKILLS_DIR", "skills"))
-    # Write tools are enabled: the harness never applies them, it queues a proposal that a person decides on.
     tools = default_registry()
     search_ready = True
     try:
         tools = research_registry(providers.build_search_provider(), reg=tools)
     except providers.ProviderNotConfigured:
-        search_ready = False  # suggestions still work; they just cannot cite web sources
+        search_ready = False
     harness = Harness(found, tools, client, {str(ctx.org_id): set(found)}, max_steps=SUGGEST_MAX_STEPS)
     try:
         out = harness.run(Actor(ctx.user_id, str(ctx.org_id), ctx.role or "viewer"), prompt)  # type: ignore[arg-type]
@@ -648,32 +644,26 @@ def _suggestions(ctx: Ctx, scenario_id: str) -> list[dict]:
 
 @app.get("/scenarios/{scenario_id}/suggestions")
 def list_scenario_suggestions(scenario_id: str, ctx: Ctx = Depends(get_ctx)) -> list[dict]:
-    """The newest AI suggestion for each of the four inputs, with its basis. Empty if the AI has not run yet."""
     return _suggestions(ctx, scenario_id)
 
 
 @app.post("/ai/suggestions/{suggestion_id}/accept")
 def accept_suggestion(suggestion_id: int, ctx: Ctx = Depends(require_analyst)) -> list[dict]:
-    """Apply one suggested range. A person must do this; the AI never saves a value by itself."""
     return store.decide_suggestion(ctx, suggestion_id, True)
 
 
 @app.post("/ai/suggestions/{suggestion_id}/reject")
 def reject_suggestion(suggestion_id: int, ctx: Ctx = Depends(require_analyst)) -> list[dict]:
-    """Throw one suggested range away. Nothing is changed."""
     return store.decide_suggestion(ctx, suggestion_id, False)
 
 
 @app.post("/scenarios/{scenario_id}/factors/{factor}/accept")
 def accept_ai_value(scenario_id: str, factor: str, ctx: Ctx = Depends(require_analyst)) -> dict:
-    """Accept an AI-filled value as it is. The numbers stay the same; the origin becomes ai_accepted."""
     return store.accept_ai_value(ctx, scenario_id, factor)
 
 
-# ---- control effects for one scenario ---------------------------------------------------------------------------------
 @app.get("/scenarios/{scenario_id}/control-effects")
 def list_control_effects(scenario_id: str, ctx: Ctx = Depends(get_ctx)) -> list[dict]:
-    """Every linked control with its effect, its origin, its sources and any AI suggestion. Empty if none are linked."""
     rows = store.list_control_effects(ctx.conn, ctx.org_id, scenario_id)  # type: ignore[arg-type]
     if rows is None:
         raise HTTPException(404, "Scenario not found")
@@ -682,13 +672,11 @@ def list_control_effects(scenario_id: str, ctx: Ctx = Depends(get_ctx)) -> list[
 
 @app.post("/ai/control-effects/{suggestion_id}/accept")
 def accept_control_effect(suggestion_id: int, ctx: Ctx = Depends(require_analyst)) -> list[dict]:
-    """Apply one suggested effect to this scenario's control link. The library value does not change."""
     return store.decide_control_suggestion(ctx, suggestion_id, True)
 
 
 @app.post("/ai/control-effects/{suggestion_id}/reject")
 def reject_control_effect(suggestion_id: int, ctx: Ctx = Depends(require_analyst)) -> list[dict]:
-    """Throw one suggested effect away. Nothing is changed."""
     return store.decide_control_suggestion(ctx, suggestion_id, False)
 
 
@@ -699,21 +687,17 @@ class EvidenceLinkIn(BaseModel):
 @app.post("/scenarios/{scenario_id}/controls/{control_id}/evidence")
 def attach_control_evidence(scenario_id: str, control_id: str, body: EvidenceLinkIn,
                             ctx: Ctx = Depends(require_analyst)) -> list[dict]:
-    """Attach one source from the evidence library to one control link in this scenario."""
     return store.attach_control_evidence(ctx, scenario_id, control_id, body.evidence_id)
 
 
 @app.delete("/scenarios/{scenario_id}/controls/{control_id}/evidence/{evidence_id}")
 def detach_control_evidence(scenario_id: str, control_id: str, evidence_id: str,
                             ctx: Ctx = Depends(require_analyst)) -> list[dict]:
-    """Remove one source from one control link. The source stays in the evidence library."""
     return store.detach_control_evidence(ctx, scenario_id, control_id, evidence_id)
 
 
-# ---- AI proposals: a person approves or rejects each change the AI proposed -------------------------------------------------
 @app.get("/ai/changes")
 def list_ai_changes(status: str | None = None, ctx: Ctx = Depends(get_ctx)) -> list[dict]:
-    """Every AI proposal for this organisation, newest first. status= may be pending, approved or rejected."""
     if status not in (None, "pending", "approved", "rejected"):
         raise HTTPException(422, "status must be pending, approved or rejected")
     return store.list_ai_changes(ctx.conn, ctx.org_id, status)  # type: ignore[arg-type]
@@ -721,19 +705,17 @@ def list_ai_changes(status: str | None = None, ctx: Ctx = Depends(get_ctx)) -> l
 
 @app.post("/ai/changes/{change_id}/approve")
 def approve_ai_change(change_id: int, ctx: Ctx = Depends(require_analyst)) -> dict:
-    """Apply one proposal. Analysts and admins only. A rejected or approved proposal cannot be decided again."""
     return store.decide_ai_change(ctx, change_id, True)
 
 
 @app.post("/ai/changes/{change_id}/reject")
 def reject_ai_change(change_id: int, ctx: Ctx = Depends(require_analyst)) -> dict:
-    """Throw one proposal away. Nothing is changed."""
     return store.decide_ai_change(ctx, change_id, False)
 
 
 class ImportIn(BaseModel):
     filename: str = Field(min_length=1, max_length=255)
-    content_base64: str = Field(min_length=1, max_length=14_000_000)  # about 10 MB of file
+    content_base64: str = Field(min_length=1, max_length=14_000_000)
 
 
 class ImportStepIn(BaseModel):
@@ -742,7 +724,6 @@ class ImportStepIn(BaseModel):
 
 @app.post("/imports", status_code=201)
 def create_import(body: ImportIn, ctx: Ctx = Depends(require_admin)) -> dict:
-    """Read a workbook and keep a preview. This changes no settings, controls or scenarios."""
     if not body.filename.lower().endswith((".xlsx", ".xlsm")):
         raise HTTPException(422, "Choose an .xlsx workbook.")
     try:
@@ -755,7 +736,6 @@ def create_import(body: ImportIn, ctx: Ctx = Depends(require_admin)) -> dict:
 
 @app.get("/imports")
 def list_imports(ctx: Ctx = Depends(require_admin)) -> list[dict]:
-    """Recent imports, newest first. A preview job can be resumed at its saved step."""
     return store.list_import_jobs(ctx.conn, ctx.org_id)  # type: ignore[arg-type]
 
 
@@ -769,13 +749,11 @@ def get_import(job_id: int, ctx: Ctx = Depends(require_admin)) -> dict:
 
 @app.patch("/imports/{job_id}")
 def save_import_step(job_id: int, body: ImportStepIn, ctx: Ctx = Depends(require_admin)) -> dict:
-    """Keep the wizard step, so a person can close the page and continue later."""
     return store.set_import_step(ctx, job_id, body.step)
 
 
 @app.post("/imports/{job_id}/import")
 def run_import(job_id: int, ctx: Ctx = Depends(require_admin)) -> dict:
-    """Apply the preview in one transaction. File rows that cannot be used are reported, not forced in."""
     return store.run_import(ctx, job_id)
 
 
