@@ -71,6 +71,19 @@ def level_for(residual: float, st: dict) -> str:
     return "LOW"
 
 
+def controls_level_label(controls: list[dict]) -> tuple[str, str]:
+    """A short label for how many of the linked controls are in place, and a note for the dashboard."""
+    total = len(controls)
+    if not total:
+        return "None", "No controls linked"
+    full = sum(1 for c in controls if c.get("status") == "implemented")
+    partial = sum(1 for c in controls if c.get("status") == "partial")
+    share = (full + 0.5 * partial) / total
+    label = "Good" if share >= 0.9 else "Fair" if share >= 0.4 else "Weak"
+    note = f"{full} of {total} in place" if not partial else f"{full} of {total} in place, {partial} partly"
+    return label, note
+
+
 # ---- organisation context and assets -------------------------------------------------------------------------------
 # Who the organisation is, and what it holds. Most AI suggestions are judged against these two.
 CONTEXT_FIELDS = ("sector", "size_band", "countries", "regulations", "crown_jewels", "notes")

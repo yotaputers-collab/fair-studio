@@ -4,6 +4,13 @@
 -- No existing row is lost: each organisation gets one project, and all its old rows move into it.
 -- The runner applies this file in one transaction. If any step fails, nothing is kept.
 
+-- 0. These tables use FORCE row-level security. The runner may be their owner, and an owner
+--    sees no rows while the policy is on. Turn the policy off for this transaction only.
+--    Step 6 turns it back on. If any step fails, the runner rolls back and the policy stays as it was.
+ALTER TABLE risk_projects DISABLE ROW LEVEL SECURITY;
+ALTER TABLE controls      DISABLE ROW LEVEL SECURITY;
+ALTER TABLE scenarios     DISABLE ROW LEVEL SECURITY;
+
 -- 1. Give every organisation a project, so no existing row is left without one.
 INSERT INTO risk_projects (org_id, name, year, risk_score, note)
 SELECT o.id, 'Default assessment', EXTRACT(year FROM now())::int, 0,
@@ -38,3 +45,11 @@ ALTER TABLE scenarios ADD CONSTRAINT scenarios_project_code_key UNIQUE (project_
 
 CREATE INDEX IF NOT EXISTS controls_project_idx ON controls (project_id, archived);
 CREATE INDEX IF NOT EXISTS scenarios_project_idx ON scenarios (project_id, archived_at);
+
+-- 6. Turn row-level security back on, so each organisation still sees only its own rows.
+ALTER TABLE risk_projects ENABLE ROW LEVEL SECURITY;
+ALTER TABLE risk_projects FORCE ROW LEVEL SECURITY;
+ALTER TABLE controls      ENABLE ROW LEVEL SECURITY;
+ALTER TABLE controls      FORCE ROW LEVEL SECURITY;
+ALTER TABLE scenarios     ENABLE ROW LEVEL SECURITY;
+ALTER TABLE scenarios     FORCE ROW LEVEL SECURITY;
