@@ -5,18 +5,18 @@ import { naira, pct } from './format';
 import type { Dashboard as Dash } from './types';
 
 interface Props {
-  canEdit: boolean; onOpen: (id: string) => void; goScenarios: () => void; goLibrary: () => void; onNew: () => void;
+  projectId: string; canEdit: boolean; onOpen: (id: string) => void; goScenarios: () => void; goLibrary: () => void; onNew: () => void;
   onSessionEnded: () => void;
 }
-export default function Dashboard({ canEdit, onOpen, goScenarios, goLibrary, onNew, onSessionEnded }: Props) {
+export default function Dashboard({ projectId, canEdit, onOpen, goScenarios, goLibrary, onNew, onSessionEnded }: Props) {
   const [d, setD] = useState<Dash | null>(null);
   const [drafts, setDrafts] = useState<boolean | undefined>(undefined);
   const [error, setError] = useState('');
 
   const load = useCallback(async () => {
-    try { setD(await getDashboard(drafts)); setError(''); }
+    try { setD(await getDashboard(projectId, drafts)); setError(''); }
     catch (e) { if (e instanceof AuthError) onSessionEnded(); else setError(e instanceof ApiError ? e.message : 'Something went wrong. Please try again.'); }
-  }, [drafts, onSessionEnded]);
+  }, [projectId, drafts, onSessionEnded]);
   useEffect(() => { void load(); }, [load]);
 
   if (error) return <div role="alert" className="err block">{error}</div>;
@@ -27,7 +27,7 @@ export default function Dashboard({ canEdit, onOpen, goScenarios, goLibrary, onN
   return (
     < >
       <div className="head"><div><h1>Dashboard</h1>
-        <p className="mu">All of this organisation&apos;s scenarios added together.</p></div>
+        <p className="mu">Every scenario in this project, added together.</p></div>
         <div className="row wrap">
           <label className="radio"><input type="checkbox" checked={d.include_drafts} onChange={(e) => setDrafts(e.target.checked)} /> Include draft scenarios</label>
           {canEdit && <button className="btn pri" onClick={onNew}>+ New scenario</button>}
@@ -35,7 +35,7 @@ export default function Dashboard({ canEdit, onOpen, goScenarios, goLibrary, onN
       {!p ? (
         <Card>
           <h2>{d.excluded > 0 ? 'No approved scenarios yet' : 'Nothing to show yet'}</h2>
-          <p className="mu">{d.excluded > 0 ? `${d.excluded} draft scenario${d.excluded === 1 ? ' is' : 's are'} not counted. Tick "Include draft scenarios" to see them.` : 'Start by adding the controls you have, then create your first scenario.'}</p>
+          <p className="mu">{d.excluded > 0 ? `${d.excluded} draft scenario${d.excluded === 1 ? ' is' : 's are'} not counted. Tick "Include draft scenarios" to see them.`           : 'Start by adding this project\u2019s controls, then create its first scenario.'}</p>
           <p className="row"><button className="btn" onClick={goLibrary}>Control library</button>
             <button className="btn pri" onClick={goScenarios}>{canEdit ? 'Create a scenario' : 'View scenarios'}</button></p>
         </Card>

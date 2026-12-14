@@ -16,9 +16,9 @@ const toForm = (c: Control): Form => ({
   coverage: c.coverage === null ? '' : pctText(c.coverage), cost: c.cost === null ? '' : amountText(c.cost),
 });
 
-interface Props { canEdit: boolean; onSessionEnded: () => void; goProposals?: () => void }
+interface Props { projectId: string; canEdit: boolean; onSessionEnded: () => void; goProposals?: () => void }
 
-export default function ControlLibrary({ canEdit, onSessionEnded, goProposals }: Props) {
+export default function ControlLibrary({ projectId, canEdit, onSessionEnded, goProposals }: Props) {
   const [controls, setControls] = useState<Control[] | null>(null);
   const [nistList, setNistList] = useState<NistControl[]>([]);
   const [scenarios, setScenarios] = useState<ScenarioRow[]>([]);
@@ -34,20 +34,22 @@ export default function ControlLibrary({ canEdit, onSessionEnded, goProposals }:
     if (e instanceof AuthError) { onSessionEnded(); return ''; }
     return e instanceof ApiError ? e.message : 'Something went wrong. Please try again.';
   }, [onSessionEnded]);
-  const load = useCallback(async () => { try { setControls(await listControls(showArchived)); } catch (e) { setMessage(fail(e)); } }, [showArchived, fail]);
+  const load = useCallback(async () => {
+    try { setControls(await listControls(projectId, showArchived)); } catch (e) { setMessage(fail(e)); }
+  }, [projectId, showArchived, fail]);
   useEffect(() => { void load(); }, [load]);
 
   useEffect(() => {
     let alive = true;
     (async () => {
       try {
-        const [n, s] = await Promise.all([listNistControls(), listScenarios()]);
+        const [n, s] = await Promise.all([listNistControls(), listScenarios(projectId)]);
         if (!alive) return;
         setNistList(n); setScenarios(s); setAiScenario((id) => id || (s[0]?.id ?? ''));
       } catch (e) { if (alive) setMessage(fail(e)); }
     })();
     return () => { alive = false; };
-  }, [fail]);
+  }, [projectId, fail]);
 
   /** Fill the form from a NIST catalogue entry. The effect is a starting point the person can change. */
   function useNist(id: string) {
@@ -90,7 +92,7 @@ export default function ControlLibrary({ canEdit, onSessionEnded, goProposals }:
     setErrors(errs);
     if (!body) return;
     try {
-      if (editing === 'new') await createControl(body); else await patchControl(editing!, body);
+      if (editing === 'new') await createControl({ ...body, project_id: projectId }); else await patchControl(editing!, body);
       setEditing(null); setForm(blank); await load();
     } catch (err) { setErrors({ form: fail(err) }); }
   }
@@ -98,7 +100,7 @@ export default function ControlLibrary({ canEdit, onSessionEnded, goProposals }:
   return (
     <>
       <div className="head"><div><h1>Control library</h1>
-        <p className="mu">The controls your organisation has. A control&apos;s status is shared by every scenario, so changing it updates them all the next time they run.</p></div>
+        <p className="mu">The controls in this project. A control&apos;s status is shared by every scenario in the project, so changing it updates them all the next time they run.</p></div>
         {canEdit && <button className="btn pri" onClick={() => { setEditing('new'); setForm(blank); setErrors({}); }}>+ Add control</button>}</div>
       {message && <div role="status" className="note">{message}</div>}
       <label className="radio"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived</label>

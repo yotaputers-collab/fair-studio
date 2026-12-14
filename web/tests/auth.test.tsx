@@ -2,11 +2,11 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import App from '../src/App';
-import { control, detail, emptyDash, fullDash, me, member, mockApi, orgSettings, row, signedOut } from './helpers';
+import { control, detail, emptyDash, fullDash, me, member, mockApi, orgSettings, project, row, signedOut } from './helpers';
 
 afterEach(() => vi.unstubAllGlobals());
 const click = (name: string | RegExp) => userEvent.click(screen.getByRole('button', { name }));
-const home = { 'GET /api/dashboard': { body: emptyDash() } };
+const home = { 'GET /api/dashboard': { body: emptyDash() }, 'GET /api/risk-projects': { body: [project()] } };
 
 it('shows the sign-in form when signed out, explains a wrong password, then lands on the dashboard', async () => {
   const api = mockApi({
@@ -104,7 +104,7 @@ it('switches organisation, goes back to the dashboard and shows the role there',
 
 it('opens a scenario from the dashboard', async () => {
   mockApi({
-    'GET /api/auth/me': { body: me('analyst') }, 'GET /api/dashboard': { body: fullDash() }, 'GET /api/controls': { body: [control()] },
+    ...home, 'GET /api/auth/me': { body: me('analyst') }, 'GET /api/dashboard': { body: fullDash() }, 'GET /api/controls': { body: [control()] },
     'GET /api/orgs/current/settings': { body: orgSettings }, 'GET /api/scenarios/s1': { body: detail() }, 'GET /api/scenarios/s1/runs': { body: [] },
   });
   render(<App />);
@@ -114,7 +114,7 @@ it('opens a scenario from the dashboard', async () => {
 });
 
 it('returns to sign-in when the session ends, and when you sign out', async () => {
-  mockApi({ 'GET /api/auth/me': { body: me('analyst') }, 'GET /api/dashboard': signedOut, 'POST /api/auth/logout': { body: { status: 'signed out' } } });
+  mockApi({ ...home, 'GET /api/auth/me': { body: me('analyst') }, 'GET /api/dashboard': signedOut, 'POST /api/auth/logout': { body: { status: 'signed out' } } });
   const { unmount } = render(<App />);
   expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
   unmount();

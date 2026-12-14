@@ -3,14 +3,14 @@ import { ApiError, AuthError, listScenarios, reviewScenario, submitScenario } fr
 import { Card } from './components';
 import type { Role, ScenarioRow } from './types';
 
-interface Props { canEdit: boolean; role: Role; onOpen: (id: string) => void; onSessionEnded: () => void }
+interface Props { projectId: string; canEdit: boolean; role: Role; onOpen: (id: string) => void; onSessionEnded: () => void }
 
 const STATUS_LABEL: Record<string, string> = {
   draft: 'Draft', in_review: 'In review', approved: 'Approved', changes_requested: 'Changes requested',
   rejected: 'Rejected', archived: 'Archived',
 };
 
-export default function RiskRegister({ canEdit, role, onOpen, onSessionEnded }: Props) {
+export default function RiskRegister({ projectId, canEdit, role, onOpen, onSessionEnded }: Props) {
   const [rows, setRows] = useState<ScenarioRow[] | null>(null);
   const [message, setMessage] = useState('');
 
@@ -20,8 +20,8 @@ export default function RiskRegister({ canEdit, role, onOpen, onSessionEnded }: 
   }, [onSessionEnded]);
 
   const load = useCallback(async () => {
-    try { setRows(await listScenarios(false)); } catch (e) { fail(e); }
-  }, [fail]);
+    try { setRows(await listScenarios(projectId, false)); } catch (e) { fail(e); }
+  }, [projectId, fail]);
   useEffect(() => { void load(); }, [load]);
 
   const canReview = role === 'reviewer' || role === 'admin';

@@ -153,12 +153,17 @@ def control_dict(r: dict) -> dict:
 
 
 _USED = """(SELECT count(DISTINCT s.id) FROM scenario_controls sc JOIN scenarios s ON s.id = sc.scenario_id AND sc.version = s.current_version
-            WHERE sc.control_id = c.id AND s.archived_at IS NULL)"""
+            AND s.project_id = c.project_id WHERE sc.control_id = c.id AND s.archived_at IS NULL)"""
 
 
-def list_controls(conn: psycopg.Connection, org_id: str, include_archived: bool) -> list[dict]:
-    rows = conn.execute(f"SELECT c.*, {_USED} AS used_in FROM controls c WHERE c.org_id = %s AND (%s OR NOT c.archived) ORDER BY c.code",
-                        (org_id, include_archived)).fetchall()
+def list_controls(conn: psycopg.Connection, org_id: str, include_archived: bool, project_id: str | None = None) -> list[dict]:
+    """The controls of one project, or of the whole organisation when no project is named."""
+    pid = as_uuid(project_id) if project_id else None
+    rows = conn.execute(
+        f"""SELECT c.*, {_USED} AS used_in FROM controls c
+            WHERE c.org_id = %s AND (%s OR NOT c.archived) AND (%s::uuid IS NULL OR c.project_id = %s::uuid)
+            ORDER BY c.code""",
+        (org_id, include_archived, pid, pid)).fetchall()
     return [control_dict(r) for r in rows]
 
 
@@ -167,15 +172,18 @@ def get_control(conn: psycopg.Connection, org_id: str, cid: str) -> dict | None:
     return control_dict(r) if r else None
 
 
-def create_control(ctx: Ctx, p: dict) -> dict:
+def create_control(ctx: Ctx, p: dict, project_id: str | None = None) -> dict:
+    """Add one control to a project's library. Without a project, the newest project is used."""
+    pid = project_or_default(ctx.conn, ctx.org_id, project_id or p.get("project_id"))
     try:
         row = ctx.conn.execute(
-            """INSERT INTO controls (org_id, code, name, description, status, tef_red, vuln_red, lm_red, coverage, cost)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
-            (ctx.org_id, p["code"], p["name"], p["description"], p["status"], p["tef_red"], p["vuln_red"], p["lm_red"], p["coverage"], p["cost"])).fetchone()
+            """INSERT INTO controls (org_id, project_id, code, name, description, status, tef_red, vuln_red, lm_red, coverage, cost)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+            (ctx.org_id, pid, p["code"], p["name"], p["description"], p["status"], p["tef_red"], p["vuln_red"], p["lm_red"],
+             p["coverage"], p["cost"])).fetchone()
     except psycopg.errors.UniqueViolation:
-        raise HTTPException(409, f"A control with code {p['code']} already exists")
-    audit(ctx, "control_created", {"control_id": str(row["id"]), "code": p["code"], "status": p["status"]})
+        raise HTTPException(409, f"A control with code {p['code']} already exists in this project")
+    audit(ctx, "control_created", {"control_id": str(row["id"]), "project_id": pid, "code": p["code"], "status": p["status"]})
     return get_control(ctx.conn, ctx.org_id, str(row["id"]))  # type: ignore[arg-type,return-value]
 
 
@@ -226,6 +234,30 @@ def get_risk_project(conn: psycopg.Connection, org_id: str, pid: str) -> dict | 
     return _project_dict(r) if r else None
 
 
+def default_project(conn: psycopg.Connection, org_id: str) -> str:
+    """The newest project. Makes one if the organisation has none, so a save can always name a project."""
+    r = conn.execute("SELECT id FROM risk_projects WHERE org_id = %s ORDER BY year DESC, created_at DESC LIMIT 1",
+                     (org_id,)).fetchone()
+    if r:
+        return str(r["id"])
+    row = conn.execute(
+        """INSERT INTO risk_projects (org_id, name, year, risk_score, note)
+           VALUES (%s, 'Default assessment', EXTRACT(year FROM now())::int, 0,
+                   'Made when the first scenario or control was saved.') RETURNING id""",
+        (org_id,)).fetchone()
+    return str(row["id"])
+
+
+def project_or_default(conn: psycopg.Connection, org_id: str, project_id: str | None) -> str:
+    """Check that the project belongs to this organisation. Without one, use the newest project."""
+    if not project_id:
+        return default_project(conn, org_id)
+    pid = as_uuid(project_id)
+    if not conn.execute("SELECT 1 FROM risk_projects WHERE id = %s AND org_id = %s", (pid, org_id)).fetchone():
+        raise HTTPException(404, "Project not found")
+    return pid
+
+
 def create_risk_project(ctx: Ctx, name: str, year: int, risk_score: float, note: str = "") -> dict:
     """Save one risk project: a complete assessment with a name and a year."""
     row = ctx.conn.execute(
@@ -256,6 +288,13 @@ def delete_risk_project(ctx: Ctx, pid: str) -> dict:
     cur = get_risk_project(ctx.conn, ctx.org_id, pid)
     if not cur:
         raise HTTPException(404, "Project not found")
+    used = ctx.conn.execute(
+        """SELECT (SELECT count(*) FROM scenarios WHERE project_id = %s) AS scenarios,
+                  (SELECT count(*) FROM controls WHERE project_id = %s) AS controls""",
+        (as_uuid(pid), as_uuid(pid))).fetchone()
+    if used["scenarios"] or used["controls"]:
+        raise HTTPException(409, f"This project still holds {used['scenarios']} scenario(s) and {used['controls']} control(s). "
+                                 "Delete them first, or keep the project.")
     ctx.conn.execute("DELETE FROM risk_projects WHERE id = %s AND org_id = %s", (as_uuid(pid), ctx.org_id))
     audit(ctx, "risk_project_deleted", {"project_id": pid, "name": cur["name"], "year": cur["year"]})
     return {"status": "deleted"}
@@ -293,13 +332,16 @@ def detail(conn: psycopg.Connection, org_id: str, sid: str, version: int | None 
                WHERE l.scenario_id = %s AND l.org_id = %s ORDER BY e.title""", (sid, org_id)).fetchall():
         sources.setdefault(str(e["control_id"]), []).append({"id": str(e["id"]), "title": e["title"], "url": e["url"]})
     controls = [{**_link_dict(r), "evidence": sources.get(str(r["control_id"]), [])} for r in links]
-    return {"id": str(s["id"]), "code": s["code"], "name": s["name"], "description": s["description"], "status": s["status"],
+    return {"id": str(s["id"]), "project_id": str(s["project_id"]), "code": s["code"], "name": s["name"],
+            "description": s["description"], "status": s["status"],
             "archived": s["archived_at"] is not None, "version": v, "current_version": s["current_version"],
             "created_by": s["created_by_name"] or "", "created_at": s["created_at"].isoformat(), "updated_at": s["updated_at"].isoformat(),
             **inputs, "origin": origins, "confidences": confidences, "controls": controls}
 
 
-def list_scenarios(conn: psycopg.Connection, org_id: str, include_archived: bool) -> list[dict]:
+def list_scenarios(conn: psycopg.Connection, org_id: str, include_archived: bool, project_id: str | None = None) -> list[dict]:
+    """The scenarios of one project's register, or of the whole organisation when no project is named."""
+    pid = as_uuid(project_id) if project_id else None
     rows = conn.execute(
         """SELECT s.id, s.code, s.name, s.status, s.current_version, s.archived_at, s.updated_at, u.name AS created_by_name,
                   r.version AS run_version, r.created_at AS run_at,
@@ -307,7 +349,8 @@ def list_scenarios(conn: psycopg.Connection, org_id: str, include_archived: bool
                   (r.result -> 'results' -> 'inherent' ->> 'mean')::float AS run_inherent
            FROM scenarios s LEFT JOIN users u ON u.id = s.created_by
            LEFT JOIN LATERAL (SELECT * FROM simulations sm WHERE sm.scenario_id = s.id ORDER BY sm.created_at DESC LIMIT 1) r ON true
-           WHERE s.org_id = %s AND (%s OR s.archived_at IS NULL) ORDER BY s.code""", (org_id, include_archived)).fetchall()
+           WHERE s.org_id = %s AND (%s OR s.archived_at IS NULL) AND (%s::uuid IS NULL OR s.project_id = %s::uuid)
+           ORDER BY s.code""", (org_id, include_archived, pid, pid)).fetchall()
     return [{"id": str(r["id"]), "code": r["code"], "name": r["name"], "status": r["status"], "version": r["current_version"],
              "archived": r["archived_at"] is not None, "updated_at": r["updated_at"].isoformat(), "created_by": r["created_by_name"] or "",
              "last_run": None if r["run_at"] is None else {"at": r["run_at"].isoformat(), "version": r["run_version"],
@@ -316,8 +359,9 @@ def list_scenarios(conn: psycopg.Connection, org_id: str, include_archived: bool
             for r in rows]
 
 
-def _next_code(conn: psycopg.Connection, org_id: str) -> str:
-    nums = [int(m.group(1)) for r in conn.execute("SELECT code FROM scenarios WHERE org_id = %s", (org_id,)).fetchall()
+def _next_code(conn: psycopg.Connection, org_id: str, project_id: str) -> str:
+    nums = [int(m.group(1)) for r in conn.execute("SELECT code FROM scenarios WHERE org_id = %s AND project_id = %s",
+                                                  (org_id, project_id)).fetchall()
             if (m := re.fullmatch(r"SCN-(\\d+)", r["code"]))]
     return f"SCN-{max(nums, default=0) + 1:02d}"
 
@@ -335,17 +379,19 @@ def _norm(d: dict) -> tuple:
     return ins, links
 
 
-def _check_links(ctx: Ctx, links: list[dict], current: dict | None) -> None:
+def _check_links(ctx: Ctx, links: list[dict], current: dict | None, project_id: str) -> None:
     ids = [as_uuid(l["control_id"]) for l in links]
     if len(set(ids)) != len(ids):
         raise HTTPException(422, "A control can only be added once")
     if not ids:
         return
-    rows = {str(r["id"]): r for r in ctx.conn.execute("SELECT id, archived FROM controls WHERE org_id = %s AND id = ANY(%s::uuid[])", (ctx.org_id, ids)).fetchall()}
+    rows = {str(r["id"]): r for r in ctx.conn.execute(
+        "SELECT id, archived FROM controls WHERE org_id = %s AND project_id = %s AND id = ANY(%s::uuid[])",
+        (ctx.org_id, project_id, ids)).fetchall()}
     already = {c["control_id"] for c in (current or {}).get("controls", [])}
     for i in ids:
         if i not in rows:
-            raise HTTPException(422, "One of the controls is not in this organisation's library")
+            raise HTTPException(422, "One of the controls is not in this project's control library")
         if rows[i]["archived"] and i not in already:
             raise HTTPException(422, "An archived control cannot be added to a scenario")
 
@@ -380,20 +426,22 @@ def save_scenario(ctx: Ctx, p: dict, sid: str | None, origin: str = "analyst", c
     """Save a scenario. origin and link_origins say where the values came from: analyst, or ai_accepted after a person approved."""
     _validate(p)
     if sid is None:
-        _check_links(ctx, p["controls"], None)
-        code = (p.get("code") or "").strip() or _next_code(ctx.conn, ctx.org_id)  # type: ignore[arg-type]
+        pid = project_or_default(ctx.conn, ctx.org_id, p.get("project_id"))
+        _check_links(ctx, p["controls"], None, pid)
+        code = (p.get("code") or "").strip() or _next_code(ctx.conn, ctx.org_id, pid)  # type: ignore[arg-type]
         try:
-            row = ctx.conn.execute("""INSERT INTO scenarios (org_id, code, name, description, status, created_by, current_version)
-                                      VALUES (%s, %s, %s, %s, 'draft', %s, 1) RETURNING id""",
-                                   (ctx.org_id, code, p["name"], p["description"], ctx.user_id)).fetchone()
+            row = ctx.conn.execute("""INSERT INTO scenarios (org_id, project_id, code, name, description, status, created_by, current_version)
+                                      VALUES (%s, %s, %s, %s, %s, 'draft', %s, 1) RETURNING id""",
+                                   (ctx.org_id, pid, code, p["name"], p["description"], ctx.user_id)).fetchone()
         except psycopg.errors.UniqueViolation:
-            raise HTTPException(409, f"A scenario with code {code} already exists")
+            raise HTTPException(409, f"A scenario with code {code} already exists in this project")
         sid = str(row["id"])
         _write_version(ctx, sid, 1, p, origin, confidence, link_origins=link_origins)
-        audit(ctx, "scenario_created", {"scenario_id": sid, "code": code})
+        audit(ctx, "scenario_created", {"scenario_id": sid, "project_id": pid, "code": code})
         return detail(ctx.conn, ctx.org_id, sid)  # type: ignore[arg-type,return-value]
 
-    cur = ctx.conn.execute("SELECT current_version, archived_at FROM scenarios WHERE id = %s AND org_id = %s FOR UPDATE", (as_uuid(sid), ctx.org_id)).fetchone()
+    cur = ctx.conn.execute("SELECT current_version, archived_at, project_id FROM scenarios WHERE id = %s AND org_id = %s FOR UPDATE",
+                           (as_uuid(sid), ctx.org_id)).fetchone()
     if not cur:
         raise HTTPException(404, "Scenario not found")
     if cur["archived_at"]:
@@ -401,7 +449,7 @@ def save_scenario(ctx: Ctx, p: dict, sid: str | None, origin: str = "analyst", c
     if p.get("version") != cur["current_version"]:
         raise HTTPException(409, "Someone else changed this scenario since you opened it. Reload it to see their changes.")
     existing = detail(ctx.conn, ctx.org_id, sid)  # type: ignore[arg-type]
-    _check_links(ctx, p["controls"], existing)
+    _check_links(ctx, p["controls"], existing, str(cur["project_id"]))
     changed = _norm(existing) != _norm(p)  # type: ignore[arg-type]
     version = cur["current_version"] + (1 if changed else 0)
     if changed:
@@ -420,7 +468,8 @@ def duplicate_scenario(ctx: Ctx, sid: str) -> dict:
     src = detail(ctx.conn, ctx.org_id, sid)  # type: ignore[arg-type]
     if not src:
         raise HTTPException(404, "Scenario not found")
-    payload = {"name": f"{src['name']} (copy)"[:200], "description": src["description"], **{k: src[k] for k in FACTORS},
+    payload = {"project_id": src["project_id"], "name": f"{src['name']} (copy)"[:200], "description": src["description"],
+               **{k: src[k] for k in FACTORS},
                "controls": [{k: c[k] for k in ("control_id", "tef_red", "vuln_red", "lm_red", "note")} for c in src["controls"]]}
     return save_scenario(ctx, payload, None)
 
@@ -547,12 +596,17 @@ def _seed(sid: str, version: int) -> int:
     return int(hashlib.sha256(f"{sid}:{version}".encode()).hexdigest()[:8], 16) % 2**31
 
 
-def dashboard(conn: psycopg.Connection, org_id: str, include_drafts: bool | None) -> dict:
+def dashboard(conn: psycopg.Connection, org_id: str, include_drafts: bool | None, project_id: str | None = None) -> dict:
+    """The numbers for one project, or for every project when none is named."""
     st = get_settings(conn, org_id)
     inc = st["include_drafts"] if include_drafts is None else include_drafts
+    pid = as_uuid(project_id) if project_id else None
     ids = [str(r["id"]) for r in conn.execute(
-        "SELECT id FROM scenarios WHERE org_id = %s AND archived_at IS NULL AND (%s OR status = 'approved') ORDER BY code", (org_id, inc)).fetchall()]
-    excluded = conn.execute("SELECT count(*) AS n FROM scenarios WHERE org_id = %s AND archived_at IS NULL AND status <> 'approved'", (org_id,)).fetchone()["n"] if not inc else 0
+        """SELECT id FROM scenarios WHERE org_id = %s AND archived_at IS NULL AND (%s OR status = 'approved')
+             AND (%s::uuid IS NULL OR project_id = %s::uuid) ORDER BY code""", (org_id, inc, pid, pid)).fetchall()]
+    excluded = conn.execute(
+        """SELECT count(*) AS n FROM scenarios WHERE org_id = %s AND archived_at IS NULL AND status <> 'approved'
+             AND (%s::uuid IS NULL OR project_id = %s::uuid)""", (org_id, pid, pid)).fetchone()["n"] if not inc else 0
     n, dist = int(st["iterations"]), st["distribution"]
     per, cur_sum, inh_sum = [], None, None
     for sid in ids:
@@ -577,12 +631,16 @@ def dashboard(conn: psycopg.Connection, org_id: str, include_drafts: bool | None
                      "appetite_status": "within" if tot.mean <= ap else "exceeds", "appetite_remaining": ap - tot.mean,
                      "prob_exceed_appetite": tot.prob_exceed(ap), "exceedance": tot.exceedance_curve(40),
                      "sum_of_p90": sum(x["p90"] for x in per)}
-    drafts = conn.execute("SELECT count(*) AS n FROM scenarios WHERE org_id = %s AND archived_at IS NULL AND status = 'draft'", (org_id,)).fetchone()["n"]
+    drafts = conn.execute(
+        """SELECT count(*) AS n FROM scenarios WHERE org_id = %s AND archived_at IS NULL AND status = 'draft'
+             AND (%s::uuid IS NULL OR project_id = %s::uuid)""", (org_id, pid, pid)).fetchone()["n"]
     accepted = conn.execute(
         """SELECT count(*) AS n FROM scenario_inputs i JOIN scenarios s ON s.id = i.scenario_id
            WHERE i.org_id = %s AND i.origin IN ('ai_accepted', 'ai_unreviewed') AND i.version = s.current_version
-             AND s.archived_at IS NULL""", (org_id,)).fetchone()["n"]
-    gaps = conn.execute("SELECT count(*) AS n FROM controls WHERE org_id = %s AND NOT archived AND status <> 'implemented'", (org_id,)).fetchone()["n"]
+             AND s.archived_at IS NULL AND (%s::uuid IS NULL OR s.project_id = %s::uuid)""", (org_id, pid, pid)).fetchone()["n"]
+    gaps = conn.execute(
+        """SELECT count(*) AS n FROM controls WHERE org_id = %s AND NOT archived AND status <> 'implemented'
+             AND (%s::uuid IS NULL OR project_id = %s::uuid)""", (org_id, pid, pid)).fetchone()["n"]
     steps = []
     if drafts:
         steps.append({"kind": "drafts", "count": int(drafts),

@@ -25,7 +25,7 @@ it('answers a question with a tool chip, a basis, a caveat and a pending approva
     'POST /api/ai/changes/7/approve': { body: { id: 7, tool: 'control.propose_add', status: 'approved', args: {}, reason: 'Add MFA',
       scenario_code: 'SCN-01', result: { code: 'CTL-9' }, proposed_by: 'Ada', created_at: '2026-12-11T00:00:00Z', decided_by: 'Ada', decided_at: '2026-12-11T00:00:00Z' } },
   });
-  render(<AgentWorkspace canEdit onSessionEnded={vi.fn()} />);
+  render(<AgentWorkspace projectId="" canEdit onSessionEnded={vi.fn()} />);
   await userEvent.click(await screen.findByRole('button', { name: 'Do we have MFA for all staff?' }));
   expect(await screen.findByText('MFA is not in place for all staff.')).toBeInTheDocument();
   expect(screen.getByText('control.lookup')).toBeInTheDocument();            // tool chip

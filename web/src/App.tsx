@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ApiError, AuthError, getMe, logout, switchOrg } from './api';
+import { ApiError, AuthError, getMe, listRiskProjects, logout, switchOrg } from './api';
 import AgentWorkspace from './AgentWorkspace';
 import AiProposalsPage from './AiProposalsPage';
 import AiSettingsPage from './AiSettingsPage';
@@ -18,30 +18,53 @@ import RiskRegister from './RiskRegister';
 import Scenarios from './Scenarios';
 import SettingsPage from './SettingsPage';
 import SetupImportPage from './SetupImportPage';
-import type { Me } from './types';
+import type { Me, RiskProject } from './types';
 
 type State = { status: 'loading' } | { status: 'out' } | { status: 'error'; message: string } | { status: 'in'; me: Me };
 type Page = 'dashboard' | 'scenarios' | 'context' | 'library' | 'register' | 'evidence' | 'agent' | 'reports' | 'projects' | 'trends' | 'help'
   | 'setup' | 'proposals' | 'settings' | 'ai' | 'people' | 'password';
+
+/** Pages whose data belongs to one project. */
+const PROJECT_PAGES: Page[] = ['dashboard', 'scenarios', 'register', 'library', 'reports', 'agent'];
 
 export default function App() {
   const [state, setState] = useState<State>({ status: 'loading' });
   const [page, setPage] = useState<Page>('dashboard');
   const [target, setTarget] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
+  const [projects, setProjects] = useState<RiskProject[]>([]);
+  const [projectId, setProjectId] = useState('');
+
+  const signedOut = useCallback(() => {
+    setProjects([]); setProjectId(''); setPage('dashboard'); setState({ status: 'out' });
+  }, []);
+
+  /** Keep the active project valid: keep it if it still exists, otherwise open the newest one. */
+  const applyProjects = useCallback((list: RiskProject[]) => {
+    setProjects(list);
+    setProjectId((cur) => (cur && list.some((p) => p.id === cur) ? cur : (list[0]?.id ?? '')));
+  }, []);
 
   const load = useCallback(async () => {
     setState({ status: 'loading' });
-    try { setState({ status: 'in', me: await getMe() }); }
-    catch (e) { setState(e instanceof AuthError ? { status: 'out' } : { status: 'error', message: e instanceof ApiError ? e.message : 'Something went wrong.' }); }
-  }, []);
+    try {
+      const me = await getMe();
+      applyProjects(await listRiskProjects());
+      setState({ status: 'in', me });
+    } catch (e) {
+      setState(e instanceof AuthError ? { status: 'out' } : { status: 'error', message: e instanceof ApiError ? e.message : 'Something went wrong.' });
+    }
+  }, [applyProjects]);
   useEffect(() => { void load(); }, [load]);
 
-  const signedOut = useCallback(() => { setPage('dashboard'); setState({ status: 'out' }); }, []);
+  const refreshProjects = useCallback(async () => {
+    try { applyProjects(await listRiskProjects()); }
+    catch (e) { if (e instanceof AuthError) signedOut(); }
+  }, [applyProjects, signedOut]);
 
   if (state.status === 'loading') return <div className="center"><p className="mu">Loading…</p></div>;
   if (state.status === 'error') return <div className="center"><div className="card narrow"><p role="alert" className="err block">{state.message}</p><button className="btn" onClick={load}>Try again</button></div></div>;
-  if (state.status === 'out') return <Login onSignedIn={(me) => { setPage('dashboard'); setState({ status: 'in', me }); }} />;
+  if (state.status === 'out') return <Login onSignedIn={(me) => { setPage('dashboard'); setState({ status: 'in', me }); void refreshProjects(); }} />;
 
   const me = state.me;
   if (me.must_change_password) return <div className="center"><ChangePassword forced onDone={load} /></div>;
@@ -50,12 +73,45 @@ export default function App() {
   const isAdmin = role === 'admin';
   const canEdit = role === 'admin' || role === 'analyst';
   const go = (p: Page) => { setTarget(null); setPage(p); };
+  const active = projects.find((p) => p.id === projectId);
 
   async function changeOrg(id: string) {
-    try { setState({ status: 'in', me: await switchOrg(id) }); go('dashboard'); setNotice(''); }
-    catch (e) { if (e instanceof AuthError) signedOut(); else setNotice(e instanceof ApiError ? e.message : 'Could not switch organisation.'); }
+    try {
+      const next = await switchOrg(id);
+      setProjectId('');
+      setState({ status: 'in', me: next });
+      go('dashboard'); setNotice('');
+      await refreshProjects();
+    } catch (e) {
+      if (e instanceof AuthError) signedOut(); else setNotice(e instanceof ApiError ? e.message : 'Could not switch organisation.');
+    }
   }
   async function signOut() { try { await logout(); } catch { /* the session may already be gone */ } signedOut(); }
+
+  const body = <>
+    {page === 'dashboard' && <Dashboard projectId={projectId} canEdit={canEdit} onSessionEnded={signedOut} goLibrary={() => go('library')} goScenarios={() => go('scenarios')}
+      onNew={() => { setTarget('new'); setPage('scenarios'); }}
+      onOpen={(id) => { setTarget(id); setPage('scenarios'); }} />}
+    {page === 'scenarios' && <Scenarios key={`${projectId}:${target ?? 'list'}`} projectId={projectId} initialOpen={target} canEdit={canEdit} roleLabel={ROLE_LABEL[role]}
+      onSessionEnded={signedOut} goLibrary={() => go('library')} goProposals={() => go('proposals')} />}
+    {page === 'context' && <ContextAssetsPage canEdit={canEdit} onSessionEnded={signedOut} />}
+    {page === 'library' && <ControlLibrary projectId={projectId} canEdit={canEdit} onSessionEnded={signedOut} goProposals={() => go('proposals')} />}
+    {page === 'register' && <RiskRegister projectId={projectId} canEdit={canEdit} role={role} onSessionEnded={signedOut}
+      onOpen={(id) => { setTarget(id); setPage('scenarios'); }} />}
+    {page === 'evidence' && <EvidenceLibraryPage onSessionEnded={signedOut} />}
+    {page === 'agent' && <AgentWorkspace projectId={projectId} canEdit={canEdit} onSessionEnded={signedOut} goProposals={() => go('proposals')} />}
+    {page === 'reports' && <ReportsPage projectId={projectId} onSessionEnded={signedOut} />}
+    {page === 'projects' && <RiskProjectsPage canEdit={canEdit} onSessionEnded={signedOut}
+      onOpen={(id) => { setProjectId(id); go('dashboard'); }} onChanged={() => void refreshProjects()} />}
+    {page === 'trends' && <RiskTrendsPage onSessionEnded={signedOut} goProjects={() => go('projects')} />}
+    {page === 'setup' && isAdmin && <SetupImportPage onSessionEnded={signedOut} goScenarios={() => go('scenarios')} />}
+    {page === 'help' && <HelpPanel onClose={() => go('dashboard')} onAgent={() => go('agent')} onSetup={() => go(isAdmin ? 'setup' : 'context')} />}
+    {page === 'proposals' && canEdit && <AiProposalsPage canEdit={canEdit} onSessionEnded={signedOut} />}
+    {page === 'settings' && isAdmin && <SettingsPage onSessionEnded={signedOut} />}
+    {page === 'ai' && isAdmin && <AiSettingsPage onSessionEnded={signedOut} />}
+    {page === 'people' && isAdmin && <Members myUserId={me.user.id} onSessionEnded={signedOut} />}
+    {page === 'password' && <ChangePassword forced={false} onDone={() => { go('dashboard'); setNotice(''); }} onCancel={() => go('dashboard')} />}
+  </>;
 
   return (
     <div className="app">
@@ -67,12 +123,21 @@ export default function App() {
           {me.orgs.length > 1 && (
             <>
               <small>Switch ({me.orgs.length} organisations)</small>
-              <select aria-label={`Switch organisation (${me.orgs.length} organisations)`} value={me.org?.id ?? ''} onChange={(e) => changeOrg(e.target.value)}>
+              <select aria-label={`Switch organisation (${me.orgs.length} organisations)`} value={me.org?.id ?? ''} onChange={(e) => void changeOrg(e.target.value)}>
                 {me.orgs.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
               </select>
             </>
           )}
           <small>Your role: {ROLE_LABEL[role]}</small>
+        </div>
+        <div className="org">
+          <small>Project</small>
+          {projects.length === 0 ? <b>No project yet</b> : (
+            <select aria-label="Active project" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+              {projects.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.year})</option>)}
+            </select>
+          )}
+          <small>Scenarios, controls and the risk register stay inside this project.</small>
         </div>
         {/* Order follows the mock-ups: the everyday path first, admin tools lower down. */}
         <button className={`nv${page === 'dashboard' ? ' on' : ''}`} onClick={() => go('dashboard')}>Dashboard</button>
@@ -100,27 +165,18 @@ export default function App() {
       </aside>
       <main key={me.org?.id}>
         {notice && <div role="alert" className="err block">{notice}</div>}
-        {page === 'dashboard' && <Dashboard canEdit={canEdit} onSessionEnded={signedOut} goLibrary={() => go('library')} goScenarios={() => go('scenarios')}
-          onNew={() => { setTarget('new'); setPage('scenarios'); }}
-          onOpen={(id) => { setTarget(id); setPage('scenarios'); }} />}
-        {page === 'scenarios' && <Scenarios key={target ?? 'list'} initialOpen={target} canEdit={canEdit} roleLabel={ROLE_LABEL[role]} onSessionEnded={signedOut}
-          goLibrary={() => go('library')} goProposals={() => go('proposals')} />}
-        {page === 'context' && <ContextAssetsPage canEdit={canEdit} onSessionEnded={signedOut} />}
-        {page === 'library' && <ControlLibrary canEdit={canEdit} onSessionEnded={signedOut} goProposals={() => go('proposals')} />}
-        {page === 'register' && <RiskRegister canEdit={canEdit} role={role} onSessionEnded={signedOut}
-          onOpen={(id) => { setTarget(id); setPage('scenarios'); }} />}
-        {page === 'evidence' && <EvidenceLibraryPage onSessionEnded={signedOut} />}
-        {page === 'agent' && <AgentWorkspace canEdit={canEdit} onSessionEnded={signedOut} goProposals={() => go('proposals')} />}
-        {page === 'reports' && <ReportsPage onSessionEnded={signedOut} />}
-        {page === 'projects' && <RiskProjectsPage canEdit={canEdit} onSessionEnded={signedOut} />}
-        {page === 'trends' && <RiskTrendsPage onSessionEnded={signedOut} goProjects={() => go('projects')} />}
-        {page === 'setup' && isAdmin && <SetupImportPage onSessionEnded={signedOut} goScenarios={() => go('scenarios')} />}
-        {page === 'help' && <HelpPanel onClose={() => go('dashboard')} onAgent={() => go('agent')} onSetup={() => go(isAdmin ? 'setup' : 'context')} />}
-        {page === 'proposals' && canEdit && <AiProposalsPage canEdit={canEdit} onSessionEnded={signedOut} />}
-        {page === 'settings' && isAdmin && <SettingsPage onSessionEnded={signedOut} />}
-        {page === 'ai' && isAdmin && <AiSettingsPage onSessionEnded={signedOut} />}
-        {page === 'people' && isAdmin && <Members myUserId={me.user.id} onSessionEnded={signedOut} />}
-        {page === 'password' && <ChangePassword forced={false} onDone={() => { go('dashboard'); setNotice(''); }} onCancel={() => go('dashboard')} />}
+        {PROJECT_PAGES.includes(page) && !projectId ? (
+          <div className="card">
+            <h2>Create a project first</h2>
+            <p className="mu">A project holds one complete risk assessment: its scenarios, its control library and its risk register.</p>
+            <p className="row"><button className="btn pri" onClick={() => go('projects')}>Go to risk projects</button></p>
+          </div>
+        ) : (
+          <>
+            {active && PROJECT_PAGES.includes(page) && <p className="mu small">Project: <b>{active.name}</b> ({active.year})</p>}
+            {body}
+          </>
+        )}
       </main>
     </div>
   );

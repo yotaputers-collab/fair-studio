@@ -97,7 +97,7 @@ export interface ScenarioSuggestion {
   change_id: number | null; created_at: string; decided_at: string | null; decided_by: string;
 }
 export interface ScenarioDetail {
-  id: string; code: string; name: string; description: string; status: string; archived: boolean; version: number; current_version: number;
+  id: string; project_id: string; code: string; name: string; description: string; status: string; archived: boolean; version: number; current_version: number;
   created_by: string; created_at: string; updated_at: string;
   tef: Triple<number>; vuln: Triple<number>; primary: Triple<number>; secondary: Triple<number>; controls: LinkOut[];
   origin?: Record<string, Origin>; confidence?: Record<string, Confidence | null>;
@@ -107,7 +107,7 @@ export interface ScenarioRow {
   last_run: { at: string; version: number; residual: number | null; inherent: number | null; stale: boolean } | null;
 }
 export interface SavePayload {
-  code?: string; name: string; description: string; tef: Triple<number>; vuln: Triple<number>; primary: Triple<number>; secondary: Triple<number>;
+  project_id?: string; code?: string; name: string; description: string; tef: Triple<number>; vuln: Triple<number>; primary: Triple<number>; secondary: Triple<number>;
   controls: { control_id: string; tef_red: number | null; vuln_red: number | null; lm_red: number | null; note: string }[];
   version?: number;
 }

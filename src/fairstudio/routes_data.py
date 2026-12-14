@@ -194,6 +194,7 @@ def patch_asset(asset_id: str, body: AssetPatch, ctx: Ctx = Depends(require_anal
 
 # ---- control library -----------------------------------------------------------------------------------------------
 class ControlSave(BaseModel):
+    project_id: str | None = None
     code: str = Field(min_length=1, max_length=40)
     name: str = Field(min_length=1, max_length=200)
     description: str = Field(default="", max_length=1000)
@@ -227,8 +228,9 @@ class ControlPatch(BaseModel):
 
 
 @controls_router.get("")
-def list_controls(include_archived: bool = False, ctx: Ctx = Depends(get_ctx)) -> list[dict]:
-    return store.list_controls(ctx.conn, ctx.org_id, include_archived)  # type: ignore[arg-type]
+def list_controls(include_archived: bool = False, project_id: str | None = None, ctx: Ctx = Depends(get_ctx)) -> list[dict]:
+    """The control library of one project. Without a project, every project of the organisation."""
+    return store.list_controls(ctx.conn, ctx.org_id, include_archived, project_id)  # type: ignore[arg-type]
 
 
 @controls_router.post("", status_code=201)
@@ -252,6 +254,7 @@ class Link(BaseModel):
 
 
 class ScenarioSave(BaseModel):
+    project_id: str | None = None
     code: str | None = Field(default=None, max_length=40)
     name: str = Field(min_length=1, max_length=200)
     description: str = Field(default="", max_length=2000)
@@ -282,8 +285,9 @@ class RunIn(BaseModel):
 
 
 @scenarios_router.get("")
-def list_scenarios(include_archived: bool = False, ctx: Ctx = Depends(get_ctx)) -> list[dict]:
-    return store.list_scenarios(ctx.conn, ctx.org_id, include_archived)  # type: ignore[arg-type]
+def list_scenarios(include_archived: bool = False, project_id: str | None = None, ctx: Ctx = Depends(get_ctx)) -> list[dict]:
+    """The risk register of one project. Without a project, every project of the organisation."""
+    return store.list_scenarios(ctx.conn, ctx.org_id, include_archived, project_id)  # type: ignore[arg-type]
 
 
 @scenarios_router.post("", status_code=201)
@@ -358,5 +362,6 @@ def list_evidence(ctx: Ctx = Depends(get_ctx)) -> list[dict]:
 
 # ---- dashboard -----------------------------------------------------------------------------------------------------
 @dashboard_router.get("/dashboard")
-def dashboard(include_drafts: bool | None = None, ctx: Ctx = Depends(get_ctx)) -> dict:
-    return store.dashboard(ctx.conn, ctx.org_id, include_drafts)  # type: ignore[arg-type]
+def dashboard(include_drafts: bool | None = None, project_id: str | None = None, ctx: Ctx = Depends(get_ctx)) -> dict:
+    """The portfolio of one project. Without a project, every project of the organisation."""
+    return store.dashboard(ctx.conn, ctx.org_id, include_drafts, project_id)  # type: ignore[arg-type]

@@ -6,12 +6,12 @@ import ScenarioEditor from './ScenarioEditor';
 import type { ScenarioRow } from './types';
 
 interface Props {
-  canEdit: boolean; roleLabel: string; initialOpen?: string | null; onSessionEnded: () => void;
+  projectId: string; canEdit: boolean; roleLabel: string; initialOpen?: string | null; onSessionEnded: () => void;
   goLibrary: () => void; goProposals?: () => void;
 }
 type View = { kind: 'list' } | { kind: 'edit'; id: string | null; key: number };
 
-export default function Scenarios({ canEdit, roleLabel, initialOpen, onSessionEnded, goLibrary, goProposals }: Props) {
+export default function Scenarios({ projectId, canEdit, roleLabel, initialOpen, onSessionEnded, goLibrary, goProposals }: Props) {
   // initialOpen can name a scenario, or "new" when the dashboard asks for a new one.
   const [view, setView] = useState<View>(initialOpen
     ? { kind: 'edit', id: initialOpen === 'new' ? null : initialOpen, key: 0 }
@@ -26,8 +26,8 @@ export default function Scenarios({ canEdit, roleLabel, initialOpen, onSessionEn
   }, [onSessionEnded]);
 
   const load = useCallback(async () => {
-    try { setRows(await listScenarios(showArchived)); } catch (e) { fail(e); }
-  }, [showArchived, fail]);
+    try { setRows(await listScenarios(projectId, showArchived)); } catch (e) { fail(e); }
+  }, [projectId, showArchived, fail]);
   useEffect(() => { if (view.kind === 'list') void load(); }, [load, view.kind]);
 
   const act = async (fn: () => Promise<unknown>, done: string) => {
@@ -36,7 +36,7 @@ export default function Scenarios({ canEdit, roleLabel, initialOpen, onSessionEn
   };
 
   if (view.kind === 'edit') {
-    return <ScenarioEditor key={view.key} scenarioId={view.id} canEdit={canEdit} roleLabel={roleLabel} goLibrary={goLibrary}
+    return <ScenarioEditor key={view.key} projectId={projectId} scenarioId={view.id} canEdit={canEdit} roleLabel={roleLabel} goLibrary={goLibrary}
       onSessionEnded={onSessionEnded} goProposals={goProposals} onBack={() => setView({ kind: 'list' })} />;
   }
   return (

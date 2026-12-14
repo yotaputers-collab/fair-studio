@@ -13,7 +13,7 @@ afterEach(() => vi.unstubAllGlobals());
 const click = (name: string | RegExp) => userEvent.click(screen.getByRole('button', { name }));
 
 // ---- dashboard -------------------------------------------------------------------------------------------------------
-const dash = (canEdit = true) => render(<Dashboard canEdit={canEdit} onOpen={open} goScenarios={goS} goLibrary={goL} onNew={newS} onSessionEnded={ended} />);
+const dash = (canEdit = true) => render(<Dashboard projectId="" canEdit={canEdit} onOpen={open} goScenarios={goS} goLibrary={goL} onNew={newS} onSessionEnded={ended} />);
 
 it('guides a new organisation to its first steps', async () => {
   mockApi({ 'GET /api/dashboard': { body: emptyDash() } });
@@ -65,7 +65,7 @@ it('returns to sign-in if the session has ended', async () => {
 });
 
 // ---- scenario list ---------------------------------------------------------------------------------------------------
-const list = (canEdit = true) => render(<Scenarios canEdit={canEdit} roleLabel="Viewer" onSessionEnded={ended} goLibrary={goL} />);
+const list = (canEdit = true) => render(<Scenarios projectId="" canEdit={canEdit} roleLabel="Viewer" onSessionEnded={ended} goLibrary={goL} />);
 
 it('lists scenarios with their last result and flags stale ones', async () => {
   mockApi({ 'GET /api/scenarios': { body: [row(), row({ id: 's2', code: 'SCN-02', name: 'Ransomware', last_run: null }),
@@ -110,7 +110,7 @@ it('explains an empty list', async () => {
 });
 
 // ---- control library -------------------------------------------------------------------------------------------------
-const lib = (canEdit = true) => render(<ControlLibrary canEdit={canEdit} onSessionEnded={ended} />);
+const lib = (canEdit = true) => render(<ControlLibrary projectId="" canEdit={canEdit} onSessionEnded={ended} />);
 
 it('changes a status for everyone and says how many scenarios are affected', async () => {
   const api = mockApi({

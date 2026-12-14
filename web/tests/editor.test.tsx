@@ -8,7 +8,7 @@ const onBack = vi.fn(), ended = vi.fn(), goLib = vi.fn();
 beforeEach(() => { onBack.mockReset(); ended.mockReset(); goLib.mockReset(); });
 afterEach(() => vi.unstubAllGlobals());
 const editor = (props: { id?: string | null; canEdit?: boolean } = {}) =>
-  render(<ScenarioEditor scenarioId={props.id ?? null} canEdit={props.canEdit ?? true} roleLabel="Viewer" onBack={onBack} onSessionEnded={ended} goLibrary={goLib} />);
+  render(<ScenarioEditor projectId="" scenarioId={props.id ?? null} canEdit={props.canEdit ?? true} roleLabel="Viewer" onBack={onBack} onSessionEnded={ended} goLibrary={goLib} />);
 const click = (name: string | RegExp) => userEvent.click(screen.getByRole('button', { name }));
 const base = { 'GET /api/orgs/current/settings': { body: orgSettings } };
 

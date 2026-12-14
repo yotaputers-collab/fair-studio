@@ -9,6 +9,7 @@ It makes 4 scenarios, 20 controls, 5 assets, 5 evidence records and an appetite 
 from __future__ import annotations
 
 import argparse
+import datetime
 import getpass
 import os
 import sys
@@ -128,10 +129,18 @@ def seed_demo(conn: psycopg.Connection, org_name: str, email: str, name: str, pa
             store.create_asset(ctx, a)
             added["assets"] += 1
 
+    # All scenarios and controls of the demo live in one project, the way a real assessment does.
+    if not conn.execute("SELECT 1 FROM risk_projects WHERE org_id = %s", (ids["org_id"],)).fetchone():
+        store.create_risk_project(ctx, "Annual assessment", datetime.date.today().year, APPETITE,
+                                  "Demo data: one complete risk assessment.")
+    project_id = store.default_project(conn, ids["org_id"])
+
     for code, cname, desc, status, tef, vuln, lm, coverage, cost in CONTROLS:
-        if not conn.execute("SELECT 1 FROM controls WHERE org_id = %s AND code = %s", (ids["org_id"], code)).fetchone():
+        if not conn.execute("SELECT 1 FROM controls WHERE org_id = %s AND project_id = %s AND code = %s",
+                            (ids["org_id"], project_id, code)).fetchone():
             store.create_control(ctx, {"code": code, "name": cname, "description": desc, "status": status,
-                                       "tef_red": tef, "vuln_red": vuln, "lm_red": lm, "coverage": coverage, "cost": cost})
+                                       "tef_red": tef, "vuln_red": vuln, "lm_red": lm, "coverage": coverage, "cost": cost},
+                                 project_id)
             added["controls"] += 1
 
     for title, type_, publisher, year, url, reliability in EVIDENCE:
@@ -142,13 +151,15 @@ def seed_demo(conn: psycopg.Connection, org_name: str, email: str, name: str, pa
             added["evidence"] += 1
 
     control_ids = {r["code"]: str(r["id"]) for r in
-                   conn.execute("SELECT id, code FROM controls WHERE org_id = %s", (ids["org_id"],)).fetchall()}
+                   conn.execute("SELECT id, code FROM controls WHERE org_id = %s AND project_id = %s",
+                                (ids["org_id"], project_id)).fetchall()}
 
     for s in SCENARIOS:
-        if conn.execute("SELECT 1 FROM scenarios WHERE org_id = %s AND code = %s", (ids["org_id"], s["code"])).fetchone():
+        if conn.execute("SELECT 1 FROM scenarios WHERE org_id = %s AND project_id = %s AND code = %s",
+                        (ids["org_id"], project_id, s["code"])).fetchone():
             continue
         saved = store.save_scenario(ctx, {
-            "code": s["code"], "name": s["name"], "description": s["description"],
+            "project_id": project_id, "code": s["code"], "name": s["name"], "description": s["description"],
             "tef": s["tef"], "vuln": s["vuln"], "primary": s["primary"], "secondary": s["secondary"],
             "controls": [{"control_id": control_ids[c], "tef_red": None, "vuln_red": None, "lm_red": None, "note": ""}
                          for c in s["controls"]],

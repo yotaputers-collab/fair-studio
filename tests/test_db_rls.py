@@ -13,9 +13,13 @@ def orgs():
     with psycopg.connect(OWNER, autocommit=True) as o:
         a = o.execute("INSERT INTO organisations(name) VALUES ('rls-test-A') RETURNING id").fetchone()[0]
         b = o.execute("INSERT INTO organisations(name) VALUES ('rls-test-B') RETURNING id").fetchone()[0]
+        projects = {}
         for org, code in ((a, "A-1"), (b, "B-1")):
-            o.execute("INSERT INTO scenarios(org_id, code, name) VALUES (%s, %s, 'x')", (org, code))
-        yield str(a), str(b)
+            # Scenarios and controls live inside a project, so make one per organisation.
+            pid = o.execute("INSERT INTO risk_projects(org_id, name, year, risk_score) VALUES (%s, 'RLS project', 2026, 0) RETURNING id", (org,)).fetchone()[0]
+            projects[str(org)] = pid
+            o.execute("INSERT INTO scenarios(org_id, project_id, code, name) VALUES (%s, %s, %s, 'x')", (org, pid, code))
+        yield str(a), str(b), projects
         o.execute("DELETE FROM audit_log WHERE org_id IN (%s, %s)", (a, b))
         o.execute("DELETE FROM risk_candidates WHERE org_id IN (%s, %s)", (a, b))
         o.execute("DELETE FROM scenario_control_evidence WHERE org_id IN (%s, %s)", (a, b))
@@ -23,6 +27,7 @@ def orgs():
         o.execute("DELETE FROM evidence WHERE org_id IN (%s, %s)", (a, b))
         o.execute("DELETE FROM controls WHERE org_id IN (%s, %s)", (a, b))
         o.execute("DELETE FROM scenarios WHERE org_id IN (%s, %s)", (a, b))
+        o.execute("DELETE FROM risk_projects WHERE org_id IN (%s, %s)", (a, b))
         o.execute("DELETE FROM organisations WHERE id IN (%s, %s)", (a, b))
 
 
@@ -36,7 +41,7 @@ def test_no_org_set_sees_nothing(orgs):
 
 
 def test_each_org_sees_only_its_own_rows(orgs):
-    a, b = orgs
+    a, b, _ = orgs
     with psycopg.connect(APP) as c:
         c.execute("SELECT set_config('app.org_id', %s, true)", (a,))
         assert codes(c) == ["A-1"]
@@ -46,11 +51,11 @@ def test_each_org_sees_only_its_own_rows(orgs):
 
 
 def test_cannot_write_into_another_org(orgs):
-    a, b = orgs
+    a, b, projects = orgs
     with psycopg.connect(APP) as c:
         c.execute("SELECT set_config('app.org_id', %s, true)", (a,))
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
-            c.execute("INSERT INTO scenarios(org_id, code, name) VALUES (%s, 'EVIL', 'x')", (b,))
+            c.execute("INSERT INTO scenarios(org_id, project_id, code, name) VALUES (%s, %s, 'EVIL', 'x')", (b, projects[b]))
         c.rollback()
         c.execute("SELECT set_config('app.org_id', %s, true)", (a,))
         assert c.execute("UPDATE scenarios SET name='hacked' WHERE org_id = %s", (b,)).rowcount == 0
@@ -60,7 +65,7 @@ def test_cannot_write_into_another_org(orgs):
 
 
 def test_audit_log_is_append_only_for_the_app_role(orgs):
-    a, _ = orgs
+    a, _, _ = orgs
     with psycopg.connect(APP) as c:
         c.execute("SELECT set_config('app.org_id', %s, true)", (a,))
         c.execute("INSERT INTO audit_log(org_id, type) VALUES (%s, 'test')", (a,))
@@ -74,10 +79,10 @@ def test_audit_log_is_append_only_for_the_app_role(orgs):
 
 def test_new_tables_are_tenant_scoped(orgs):
     """The tables added in migrations 007 and 008 use the same tenant rule as the older tables."""
-    a, b = orgs
+    a, b, projects = orgs
     with psycopg.connect(OWNER) as o:
         scn = o.execute("SELECT id FROM scenarios WHERE org_id = %s", (a,)).fetchone()[0]
-        ctl = o.execute("INSERT INTO controls(org_id, code, name) VALUES (%s, 'RLS-C', 'x') RETURNING id", (a,)).fetchone()[0]
+        ctl = o.execute("INSERT INTO controls(org_id, project_id, code, name) VALUES (%s, %s, 'RLS-C', 'x') RETURNING id", (a, projects[a])).fetchone()[0]
         ev = o.execute("INSERT INTO evidence(org_id, title) VALUES (%s, 'RLS source') RETURNING id", (a,)).fetchone()[0]
         o.execute("INSERT INTO scenario_control_evidence(org_id, scenario_id, control_id, evidence_id) VALUES (%s, %s, %s, %s)", (a, scn, ctl, ev))
         o.execute("""INSERT INTO control_suggestions(org_id, scenario_id, version, control_id, tef_red, vuln_red, lm_red)

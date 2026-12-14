@@ -4,13 +4,13 @@ import { Card, ErrorText } from './components';
 import { amountText, naira, parseAmount } from './format';
 import type { RiskProject } from './types';
 
-interface Props { canEdit: boolean; onSessionEnded: () => void }
+interface Props { canEdit: boolean; onOpen: (id: string) => void; onChanged: () => void; onSessionEnded: () => void }
 
 /**
  * Risk projects. Each project is one complete risk assessment, with a name and a year.
  * A person saves every value. The trends report groups the projects by year.
  */
-export default function RiskProjectsPage({ canEdit, onSessionEnded }: Props) {
+export default function RiskProjectsPage({ canEdit, onOpen, onChanged, onSessionEnded }: Props) {
   const [rows, setRows] = useState<RiskProject[] | null>(null);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -62,6 +62,7 @@ export default function RiskProjectsPage({ canEdit, onSessionEnded }: Props) {
       }
       resetForm();
       await load();
+      onChanged();
     } catch (err) {
       if (err instanceof AuthError) { onSessionEnded(); return; }
       setFieldError(err instanceof ApiError ? err.message : 'Something went wrong. Please try again.');
@@ -78,6 +79,7 @@ export default function RiskProjectsPage({ canEdit, onSessionEnded }: Props) {
       if (editId === p.id) resetForm();
       setMessage(`The project "${p.name}" is deleted.`);
       await load();
+      onChanged();
     } catch (err) {
       if (err instanceof AuthError) { onSessionEnded(); return; }
       setError(err instanceof ApiError ? err.message : 'Could not delete the project. Please try again.');
@@ -87,7 +89,7 @@ export default function RiskProjectsPage({ canEdit, onSessionEnded }: Props) {
   return (
     <>
       <div className="head"><div><h1>Risk projects</h1>
-        <p className="mu">Each project is one complete risk assessment. Give it a name and a year. The trends report compares the projects across the years.</p></div></div>
+        <p className="mu">Each project is one complete risk assessment, with its own scenarios, control library and risk register. Give it a name and a year. The trends report compares the projects across the years.</p></div></div>
       {error && <div role="alert" className="err block">{error}</div>}
 
       {rows === null ? <p className="mu">Loading…</p> : rows.length === 0 ? (
@@ -97,7 +99,7 @@ export default function RiskProjectsPage({ canEdit, onSessionEnded }: Props) {
         <Card>
           <h3>{rows.length} project{rows.length === 1 ? '' : 's'}</h3>
           <table>
-            <thead><tr><th>Name</th><th>Year</th><th>Risk score</th><th>Why</th><th>Saved by</th>{canEdit && <th>Actions</th>}</tr></thead>
+            <thead><tr><th>Name</th><th>Year</th><th>Risk score</th><th>Why</th><th>Saved by</th><th>Actions</th></tr></thead>
             <tbody>
               {rows.map((p) => (
                 <tr key={p.id}>
@@ -106,12 +108,13 @@ export default function RiskProjectsPage({ canEdit, onSessionEnded }: Props) {
                   <td>{naira(p.risk_score)}</td>
                   <td>{p.note || <span className="mu">No reason recorded</span>}</td>
                   <td>{p.created_by || '—'}</td>
-                  {canEdit && (
-                    <td>
+                  <td>
+                    <button type="button" className="btn pri" onClick={() => onOpen(p.id)}>Open</button>
+                    {canEdit && <>{' '}
                       <button type="button" className="btn" onClick={() => startEdit(p)}>Edit</button>{' '}
                       <button type="button" className="btn" onClick={() => void remove(p)}>Delete</button>
-                    </td>
-                  )}
+                    </>}
+                  </td>
                 </tr>
               ))}
             </tbody>

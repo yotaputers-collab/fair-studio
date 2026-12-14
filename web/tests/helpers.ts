@@ -12,13 +12,21 @@ export function mockApi(routes: Record<string, Handler>) {
     const key = `${init.method ?? 'GET'} ${url}`;
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ key, body, init });
-    const h = routes[key];
+    // A route may be written without its query string: "/api/controls" also answers "?project_id=…".
+    const bare = (k: string) => k.split('?')[0];
+    const h = routes[key] ?? routes[bare(key)];
     if (!h) return new Response(JSON.stringify({ detail: `unmocked ${key}` }), { status: 404 });
     const r = typeof h === 'function' ? h(body) : h;
     return new Response(JSON.stringify(r.body ?? {}), { status: r.status ?? 200 });
   });
   vi.stubGlobal('fetch', fn);
-  return { fn, calls, count: (key: string) => calls.filter((c) => c.key === key).length };
+  const bare = (k: string) => k.split('?')[0];
+  // An exact key counts only itself. A key without a query string also counts calls that carry a filter.
+  const count = (key: string) => {
+    const exact = calls.filter((c) => c.key === key).length;
+    return exact || calls.filter((c) => bare(c.key) === bare(key)).length;
+  };
+  return { fn, calls, count };
 }
 
 export const me = (role: Role = 'analyst', extra: Partial<Me> = {}): Me => ({
@@ -35,7 +43,12 @@ export const member = (over: Partial<Member> = {}): Member => ({
 
 export const signedOut = { status: 401, body: { detail: 'not signed in' } };
 
-import type { Control, Dashboard, DashScenario, OrgSettings, RunRow, SavedRun, ScenarioDetail, ScenarioRow, Summary } from '../src/types';
+import type { Control, Dashboard, DashScenario, OrgSettings, RiskProject, RunRow, SavedRun, ScenarioDetail, ScenarioRow, Summary } from '../src/types';
+
+export const project = (over: Partial<RiskProject> = {}): RiskProject => ({
+  id: 'p1', name: 'Annual assessment', year: 2026, risk_score: 0, note: '', created_by: 'Ada',
+  created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z', ...over,
+});
 
 export const orgSettings: OrgSettings = {
   appetite_annual: 5e7, iterations: 10000, distribution: 'triangular', approval_valid_months: 12,
@@ -56,7 +69,7 @@ export const runRow = (over: Partial<RunRow> = {}): RunRow => ({
   run_id: 'r1', version: 1, n: 10000, seed: 42, distribution: 'triangular', created_at: '2026-12-02T10:00:00Z', run_by: 'Ada', current: summary(315.5e6), inherent: summary(1.298e9), ...over,
 });
 export const detail = (over: Partial<ScenarioDetail> = {}): ScenarioDetail => ({
-  id: 's1', code: 'SCN-01', name: 'Phishing attack', description: '', status: 'draft', archived: false, version: 1, current_version: 1, created_by: 'Ada',
+  id: 's1', project_id: 'p1', code: 'SCN-01', name: 'Phishing attack', description: '', status: 'draft', archived: false, version: 1, current_version: 1, created_by: 'Ada',
   created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
   tef: [8, 24, 52], vuln: [0.12, 0.31, 0.58], primary: [30e6, 80e6, 250e6], secondary: [7.5e6, 12e6, 34e6],
   controls: [{ control_id: 'c1', code: 'CTRL-003', name: 'MFA for all users', status: 'not_implemented', archived: false, coverage: null, note: '',

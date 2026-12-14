@@ -4,7 +4,7 @@ import { Card, LevelPill } from './components';
 import { naira, pct } from './format';
 import type { Dashboard, RunRow, ScenarioDetail, ScenarioRow } from './types';
 
-interface Props { onSessionEnded: () => void }
+interface Props { projectId: string; onSessionEnded: () => void }
 
 const STATUS_TEXT: Record<string, string> = {
   draft: 'Draft', in_review: 'Waiting for review', approved: 'Approved',
@@ -12,7 +12,7 @@ const STATUS_TEXT: Record<string, string> = {
 };
 
 /** A report page that prints cleanly. One portfolio summary, then one scenario at a time. */
-export default function ReportsPage({ onSessionEnded }: Props) {
+export default function ReportsPage({ projectId, onSessionEnded }: Props) {
   const [dash, setDash] = useState<Dashboard | null>(null);
   const [rows, setRows] = useState<ScenarioRow[]>([]);
   const [selected, setSelected] = useState('');
@@ -27,11 +27,11 @@ export default function ReportsPage({ onSessionEnded }: Props) {
 
   const load = useCallback(async () => {
     try {
-      const [d, s] = await Promise.all([getDashboard(), listScenarios(true)]);
+      const [d, s] = await Promise.all([getDashboard(projectId), listScenarios(projectId, true)]);
       setDash(d); setRows(s); setSelected((old) => old || (s[0]?.id ?? ''));
     } catch (e) { fail(e); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [projectId]);
   useEffect(() => { void load(); }, [load]);
 
   useEffect(() => {

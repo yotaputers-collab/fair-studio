@@ -25,7 +25,7 @@ it('builds a printable portfolio and scenario report', async () => {
     'GET /api/scenarios/s1': { body: detail() },
     'GET /api/scenarios/s1/runs': { body: [runRow()] },
   });
-  render(<ReportsPage onSessionEnded={vi.fn()} />);
+  render(<ReportsPage projectId="" onSessionEnded={vi.fn()} />);
   expect(await screen.findByText('Portfolio report')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Print or save as PDF' })).toBeInTheDocument();
   expect(await screen.findByText(/Scenario report: SCN-01/)).toBeInTheDocument();

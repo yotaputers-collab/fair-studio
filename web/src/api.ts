@@ -12,6 +12,18 @@ function describe(detail: unknown): string {
   return 'The request was not accepted';
 }
 
+/** Build a query string. Empty values are left out, so a missing project means "every project". */
+function qs(params: Record<string, string | boolean | null | undefined>): string {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    // Leave out empty values and false flags: the server treats both as "no filter".
+    if (v === null || v === undefined || v === '' || v === false) continue;
+    p.set(k, String(v));
+  }
+  const s = p.toString();
+  return s ? `?${s}` : '';
+}
+
 interface Options { fetchImpl?: typeof fetch; keepOn401?: boolean }
 
 /** All calls go through here: same-origin cookie, and the header that proves the request came from this app. */
@@ -59,12 +71,16 @@ export const resetPassword = (id: string, initial_password: string) =>
 export const getSettings = () => request<OrgSettings>('GET', '/orgs/current/settings');
 export const putSettings = (s: OrgSettings) => request<OrgSettings>('PUT', '/orgs/current/settings', s);
 
-export type ControlInput = Partial<Pick<Control, 'code' | 'name' | 'description' | 'status' | 'tef_red' | 'vuln_red' | 'lm_red' | 'coverage' | 'cost' | 'archived'>>;
-export const listControls = (includeArchived = false) => request<Control[]>('GET', `/controls${includeArchived ? '?include_archived=true' : ''}`);
+export type ControlInput = Partial<Pick<Control, 'code' | 'name' | 'description' | 'status' | 'tef_red' | 'vuln_red' | 'lm_red' | 'coverage' | 'cost' | 'archived'>> & { project_id?: string };
+/** The control library of one project. A null project asks for every project of the organisation. */
+export const listControls = (projectId: string | null, includeArchived = false) =>
+  request<Control[]>('GET', `/controls${qs({ project_id: projectId, include_archived: includeArchived })}`);
 export const createControl = (c: ControlInput & { code: string; name: string }) => request<Control>('POST', '/controls', c);
 export const patchControl = (id: string, c: ControlInput) => request<Control>('PATCH', `/controls/${id}`, c);
 
-export const listScenarios = (includeArchived = false) => request<ScenarioRow[]>('GET', `/scenarios${includeArchived ? '?include_archived=true' : ''}`);
+/** The risk register of one project. A null project asks for every project of the organisation. */
+export const listScenarios = (projectId: string | null, includeArchived = false) =>
+  request<ScenarioRow[]>('GET', `/scenarios${qs({ project_id: projectId, include_archived: includeArchived })}`);
 export const getScenario = (id: string) => request<ScenarioDetail>('GET', `/scenarios/${id}`);
 export const createScenario = (p: SavePayload) => request<ScenarioDetail>('POST', '/scenarios', p);
 export const saveScenario = (id: string, p: SavePayload) => request<ScenarioDetail>('PUT', `/scenarios/${id}`, p);
@@ -74,7 +90,8 @@ export const runScenario = (id: string, o: { n?: number; seed?: number; dist?: s
 export const listRuns = (id: string) => request<RunRow[]>('GET', `/scenarios/${id}/runs`);
 export const getRun = (id: string, runId: string) => request<SavedRun>('GET', `/scenarios/${id}/runs/${runId}`);
 
-export const getDashboard = (includeDrafts?: boolean) => request<Dashboard>('GET', `/dashboard${includeDrafts === undefined ? '' : `?include_drafts=${includeDrafts}`}`);
+export const getDashboard = (projectId: string | null, includeDrafts?: boolean) =>
+  request<Dashboard>('GET', `/dashboard${qs({ project_id: projectId, include_drafts: includeDrafts })}`);
 
 // ---- risk projects: one complete assessment each, for one year -------------------------------------------------------
 export interface RiskProjectInput { name: string; year: number; risk_score: number; note: string }

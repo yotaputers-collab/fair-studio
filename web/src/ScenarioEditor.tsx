@@ -30,11 +30,11 @@ function draftFrom(d: ScenarioDetail): EditorDraft {
 }
 
 export interface EditorProps {
-  scenarioId: string | null; canEdit: boolean; roleLabel: string; onBack: () => void; onSessionEnded: () => void;
+  projectId: string; scenarioId: string | null; canEdit: boolean; roleLabel: string; onBack: () => void; onSessionEnded: () => void;
   goLibrary: () => void; goProposals?: () => void;
 }
 
-export default function ScenarioEditor({ scenarioId, canEdit, roleLabel, onBack, onSessionEnded, goLibrary, goProposals }: EditorProps) {
+export default function ScenarioEditor({ projectId, scenarioId, canEdit, roleLabel, onBack, onSessionEnded, goLibrary, goProposals }: EditorProps) {
   const [id, setId] = useState<string | null>(scenarioId);
   const [loading, setLoading] = useState(true);
   const [library, setLibrary] = useState<Control[]>([]);
@@ -62,7 +62,7 @@ export default function ScenarioEditor({ scenarioId, canEdit, roleLabel, onBack,
     (async () => {
       try {
         const [lib, settings, d, rs] = await Promise.all([
-          listControls(), getSettings(), scenarioId ? getScenario(scenarioId) : Promise.resolve(null), scenarioId ? listRuns(scenarioId) : Promise.resolve([] as RunRow[]),
+          listControls(projectId), getSettings(), scenarioId ? getScenario(scenarioId) : Promise.resolve(null), scenarioId ? listRuns(scenarioId) : Promise.resolve([] as RunRow[]),
         ]);
         if (!alive) return;
         setLibrary(lib); setOrg(settings); setRuns(rs);
@@ -101,7 +101,8 @@ export default function ScenarioEditor({ scenarioId, canEdit, roleLabel, onBack,
     if (!v.payload) return null;
     setBusy('save');
     try {
-      const out = id && detail ? await saveScenario(id, { ...v.payload, version: detail.version }) : await createScenario(v.payload);
+      const out = id && detail ? await saveScenario(id, { ...v.payload, version: detail.version })
+        : await createScenario({ ...v.payload, project_id: projectId });
       const dr = draftFrom(out);
       setId(out.id); setDetail(out); setDraftRaw(dr); setSnapshot(JSON.stringify(dr)); setShowErrors(false);
       setMessage(`Saved as ${out.code}, version ${out.version}.`);
@@ -150,7 +151,7 @@ export default function ScenarioEditor({ scenarioId, canEdit, roleLabel, onBack,
       const have = new Map(library.map((c) => [c.code, c]));
       const made: Control[] = [];
       for (const ex of EXAMPLE_CONTROLS) {
-        if (!have.has(ex.code)) { const c = await createControl(ex); have.set(ex.code, c); made.push(c); }
+        if (!have.has(ex.code)) { const c = await createControl({ ...ex, project_id: projectId }); have.set(ex.code, c); made.push(c); }
       }
       if (made.length) setLibrary((l) => [...l, ...made]);
       setDraft({

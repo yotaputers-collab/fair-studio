@@ -6,7 +6,7 @@ import {
 import { Card } from './components';
 import type { AgentTrace, ScenarioRow } from './types';
 
-interface Props { canEdit: boolean; onSessionEnded: () => void; goProposals?: () => void }
+interface Props { projectId: string; canEdit: boolean; onSessionEnded: () => void; goProposals?: () => void }
 
 interface Turn { role: 'you' | 'agent'; text: string }
 
@@ -49,7 +49,7 @@ function traceText(t: AgentTrace): string {
 }
 
 /** Ask the agent a question. See its basis, its caveats, the changes it proposes, and the run trace. */
-export default function AgentWorkspace({ canEdit, onSessionEnded, goProposals }: Props) {
+export default function AgentWorkspace({ projectId, canEdit, onSessionEnded, goProposals }: Props) {
   const [skills, setSkills] = useState<Skill[] | null>(null);
   const [scenarios, setScenarios] = useState<ScenarioRow[]>([]);
   const [scenarioId, setScenarioId] = useState('');
@@ -63,14 +63,14 @@ export default function AgentWorkspace({ canEdit, onSessionEnded, goProposals }:
 
   const load = useCallback(async () => {
     try {
-      const [s, sc] = await Promise.all([listSkills(), listScenarios()]);
+      const [s, sc] = await Promise.all([listSkills(), listScenarios(projectId)]);
       setSkills(s);
       setScenarios(sc);
     } catch (e) {
       if (e instanceof AuthError) { onSessionEnded(); return; }
       setError(e instanceof ApiError ? e.message : 'Something went wrong. Please try again.');
     }
-  }, [onSessionEnded]);
+  }, [projectId, onSessionEnded]);
   useEffect(() => { void load(); }, [load]);
 
   async function run(text: string) {
