@@ -444,13 +444,14 @@ def nist_controls(scenario_id: str | None = None, ctx: Ctx = Depends(get_ctx)) -
 class AgentAskIn(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     scenario_id: str | None = Field(default=None, max_length=64)
+    project_id: str | None = Field(default=None, max_length=64)
 
 
 @app.post("/api/agent/ask")
 def agent_ask(body: AgentAskIn, ctx: Ctx = Depends(require_analyst)) -> dict:
     basis = store.context_basis(ctx.conn, ctx.org_id)  # type: ignore[arg-type]
-    register = store.list_scenarios(ctx.conn, ctx.org_id, False)  # type: ignore[arg-type]
-    controls = store.list_controls(ctx.conn, ctx.org_id, False)  # type: ignore[arg-type]
+    register = store.list_scenarios(ctx.conn, ctx.org_id, False, body.project_id)  # type: ignore[arg-type]
+    controls = store.list_controls(ctx.conn, ctx.org_id, False, body.project_id)  # type: ignore[arg-type]
     d = store.detail(ctx.conn, ctx.org_id, body.scenario_id) if body.scenario_id else None  # type: ignore[arg-type]
     if body.scenario_id and not d:
         raise HTTPException(404, "Scenario not found")
@@ -467,7 +468,7 @@ def agent_ask(body: AgentAskIn, ctx: Ctx = Depends(require_analyst)) -> dict:
         words = set(re.findall(r"[a-z0-9-]+", query.lower()))
         if code:
             words.add(code.lower())
-        rows = store.list_controls(ctx.conn, ctx.org_id, False)  # type: ignore[arg-type]
+        rows = store.list_controls(ctx.conn, ctx.org_id, False, body.project_id)  # type: ignore[arg-type]
         if want_id:
             rows = [c for c in rows if c["id"] == want_id]
         if code:
@@ -505,10 +506,10 @@ def agent_ask(body: AgentAskIn, ctx: Ctx = Depends(require_analyst)) -> dict:
 
 
 @app.post("/ai/suggest-risks")
-def ai_suggest_risks(ctx: Ctx = Depends(require_analyst)) -> dict:
+def ai_suggest_risks(project_id: str | None = None, ctx: Ctx = Depends(require_analyst)) -> dict:
     basis = store.context_basis(ctx.conn, ctx.org_id)  # type: ignore[arg-type]
-    register = store.list_scenarios(ctx.conn, ctx.org_id, False)  # type: ignore[arg-type]
-    controls = store.list_controls(ctx.conn, ctx.org_id, False)  # type: ignore[arg-type]
+    register = store.list_scenarios(ctx.conn, ctx.org_id, False, project_id)  # type: ignore[arg-type]
+    controls = store.list_controls(ctx.conn, ctx.org_id, False, project_id)  # type: ignore[arg-type]
     try:
         client = providers.build_model(timeout=SUGGEST_CALL_SECONDS,
                                        deadline=time.monotonic() + SUGGEST_BUDGET_SECONDS)
@@ -540,8 +541,8 @@ def list_risk_candidates(ctx: Ctx = Depends(get_ctx)) -> list[dict]:
 
 
 @app.post("/risk-candidates/{candidate_id}/draft", status_code=201)
-def draft_risk_candidate(candidate_id: int, ctx: Ctx = Depends(require_analyst)) -> dict:
-    return store.draft_risk_candidate(ctx, candidate_id)
+def draft_risk_candidate(candidate_id: int, project_id: str | None = None, ctx: Ctx = Depends(require_analyst)) -> dict:
+    return store.draft_risk_candidate(ctx, candidate_id, project_id)
 
 
 @app.post("/risk-candidates/{candidate_id}/dismiss")

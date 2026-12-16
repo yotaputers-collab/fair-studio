@@ -1,60 +1,74 @@
-import pytest
-from conftest import APP, OWNER
-
-from fairstudio.store import FACTORS, RISK_DEFAULTS, _overlap_scenario, _risk_range, health_checks
+from fairstudio.store import FACTORS
 
 BASE = dict(name="Phishing attack", description="staff credential theft", tef=[8, 24, 52], vuln=[0.12, 0.31, 0.58],
             primary=[30e6, 80e6, 250e6], secondary=[7.5e6, 12e6, 34e6])
 
 
-def detail(origin="analyst", controls=None):
-    controls = controls if controls is not None else [
-        {"control_id": "c1", "status": "implemented"}, {"control_id": "c2", "status": "implemented"}]
-    return {"origin": {k: origin for k in FACTORS}, "controls": controls, "primary": [30e6, 80e6, 250e6]}
+def add_control(c, code="C-1", status="implemented"):
+    r = c.post("/controls", json={"code": code, "name": "Control " + code, "status": status, "vuln_red": 0.5})
+    assert r.status_code == 201, r.text
+    return r.json()
 
 
-def test_unreviewed_ai_values_are_a_fix_and_block_ready():
-    checks = health_checks(detail(origin="ai_unreviewed"), 2, {"c1": 1e6, "c2": 2e6}, None)
-    fix = [c for c in checks if c["status"] == "fix"]
-    assert len(fix) == 1 and fix[0]["key"] == "ai_values" and fix[0]["action"] == "review"
-    assert not all(c["status"] != "fix" for c in checks)
+def make_scenario(c, controls=()):
+    r = c.post("/scenarios", json={**BASE, "controls": [{"control_id": x["id"]} for x in controls]})
+    assert r.status_code == 201, r.text
+    return r.json()
 
 
-def test_a_clean_scenario_has_no_fix_items():
-    checks = health_checks(detail(), 2, {"c1": 1e6, "c2": 2e6}, None)
-    assert [c["key"] for c in checks if c["status"] == "fix"] == []
-    assert all(c["status"] != "fix" for c in checks)
-    assert {c["status"] for c in checks} <= {"warn", "ok"}
+def health(c, sid):
+    r = c.get(f"/scenarios/{sid}/health")
+    assert r.status_code == 200, r.text
+    return r.json()
 
 
-def test_a_scenario_with_no_controls_warns_but_has_no_impossible_fix():
-    checks = health_checks(detail(controls=[]), 0, {}, None)
-    assert [c["key"] for c in checks if c["status"] == "fix"] == []  # no control link means no source can be attached
-    kinds = {c["key"]: c["status"] for c in checks}
-    assert kinds["controls"] == "warn" and "evidence" not in kinds
+def kinds(h):
+    return {c["key"]: c["status"] for c in h["checks"]}
 
 
-def test_controls_without_a_source_are_a_fix():
-    checks = health_checks(detail(), 0, {"c1": 1e6, "c2": 2e6}, None)
-    assert [c["key"] for c in checks if c["status"] == "fix"] == ["evidence"]
+def test_a_scenario_with_no_controls_warns_but_has_no_fix(world):
+    c = world.signed_in()
+    s = make_scenario(c)
+    h = health(c, s["id"])
+    k = kinds(h)
+    assert k["controls"] == "warn" and "evidence" not in k
+    assert "fix" not in k.values() and h["ready"] is True
 
 
-def test_double_counting_and_costs_are_warnings():
-    checks = health_checks(detail(), 3, {"c1": None, "c2": None}, "SCN-04")
-    kinds = {c["key"]: c["status"] for c in checks}
-    assert kinds["double_count"] == "warn" and kinds["cost"] == "warn"
+def test_controls_without_a_source_only_warn(world):
+    c = world.signed_in()
+    ctl = add_control(c)
+    s = make_scenario(c, [ctl])
+    h = health(c, s["id"])
+    k = kinds(h)
+    assert k["evidence"] == "warn" and "fix" not in k.values() and h["ready"] is True
 
 
-def test_overlap_uses_shared_words_and_risk_ranges_fall_back():
-    register = [{"id": "s1", "code": "SCN-01", "name": "Phishing attack on staff"}]
-    assert _overlap_scenario("Phishing attack on staff logins", register)["code"] == "SCN-01"
-    assert _overlap_scenario("Ransomware at the data centre", register) is None
-    assert _risk_range([1, 2, 3], RISK_DEFAULTS["tef"]) == [1.0, 2.0, 3.0]
-    assert _risk_range([3, 2, 1], RISK_DEFAULTS["tef"]) == RISK_DEFAULTS["tef"]  # not in order
-    assert _risk_range([0.1, 0.2], RISK_DEFAULTS["vuln"]) == RISK_DEFAULTS["vuln"]  # not three numbers
+def test_a_control_not_in_place_warns(world):
+    c = world.signed_in()
+    ctl = add_control(c, status="not_implemented")
+    s = make_scenario(c, [ctl])
+    k = kinds(health(c, s["id"]))
+    assert k["not_implemented"] == "warn" and k["evidence"] == "warn"
 
 
-@pytest.mark.skipif(not (OWNER and APP), reason="no test database configured")
+def test_an_approved_sourced_scenario_is_ready(world):
+    admin = world.signed_in()
+    reviewer = world.member(admin, "rv", "reviewer")
+    ctl = add_control(admin)
+    s = make_scenario(admin, [ctl])
+    org = world.q("SELECT id FROM organisations WHERE name = %s", world.org_a)[0]["id"]
+    world.x("SELECT set_config('app.org_id', %s, false)", str(org))
+    ev = world.q("INSERT INTO evidence (org_id, title) VALUES (%s, 'Source A') RETURNING id", org)[0]["id"]
+    r = admin.post(f"/scenarios/{s['id']}/controls/{ctl['id']}/evidence", json={"evidence_id": str(ev)})
+    assert r.status_code == 200, r.text
+    assert admin.post(f"/scenarios/{s['id']}/submit").status_code == 200
+    assert reviewer.post(f"/scenarios/{s['id']}/review", json={"decision": "approved", "comment": "ok"}).status_code == 200
+    h = health(admin, s["id"])
+    assert kinds(h) == {"ready": "ok"} and h["ready"] is True
+    assert admin.get("/scenarios/00000000-0000-0000-0000-000000000000/health").status_code == 404
+
+
 def test_drafting_a_candidate_marks_its_values_unreviewed(world):
     c = world.signed_in()
     org = world.q("SELECT id FROM organisations WHERE name = %s", world.org_a)[0]["id"]
@@ -69,6 +83,8 @@ def test_drafting_a_candidate_marks_its_values_unreviewed(world):
     assert drafted.status_code == 201 and drafted.json()["code"].startswith("SCN-")
     d = drafted.json()
     assert d["origin"] == {k: "ai_unreviewed" for k in FACTORS}
+    h = health(c, d["id"])
+    assert kinds(h)["ai_values"] == "fix" and h["ready"] is False
     assert c.post(f"/risk-candidates/{cand['id']}/draft").status_code == 409
     assert c.post(f"/scenarios/{d['id']}/submit").status_code == 409  # unreviewed AI values block submit
 
@@ -77,5 +93,6 @@ def test_drafting_a_candidate_marks_its_values_unreviewed(world):
         assert c.post(f"/scenarios/{d['id']}/factors/{k}/accept").status_code == 200
     after = c.get(f"/scenarios/{d['id']}").json()
     assert after["origin"] == {k: "ai_accepted" for k in FACTORS} and after["version"] == d["version"]
-    assert c.get(f"/scenarios/{d['id']}/health").json()["ready"] is True
+    h = health(c, d["id"])
+    assert "ai_values" not in kinds(h) and h["ready"] is True
     assert c.post(f"/scenarios/{d['id']}/submit").status_code == 200

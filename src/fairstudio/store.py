@@ -1233,7 +1233,9 @@ def run_import(ctx: Ctx, job_id: int) -> dict:
         save_settings(ctx, st)
         report["settings"] = len(clean)
 
-    codes = {r["code"].lower() for r in ctx.conn.execute("SELECT code FROM controls WHERE org_id = %s", (ctx.org_id,)).fetchall()}
+    pid = default_project(ctx.conn, ctx.org_id)
+    codes = {r["code"].lower() for r in ctx.conn.execute("SELECT code FROM controls WHERE org_id = %s AND project_id = %s",
+                                                         (ctx.org_id, pid)).fetchall()}
     for c in preview.get("controls") or []:
         code = str(c.get("code") or "").strip()
         name = str(c.get("name") or "").strip()
@@ -1248,7 +1250,7 @@ def run_import(ctx: Ctx, job_id: int) -> dict:
                                     "message": "A control with this code already exists."})
             continue
         try:
-            create_control(ctx, {"code": code, "name": name, "description": str(c.get("description") or ""),
+            create_control(ctx, {"project_id": pid, "code": code, "name": name, "description": str(c.get("description") or ""),
                                  "status": c.get("status") or "not_implemented", "tef_red": _fraction(c, "tef_red"),
                                  "vuln_red": _fraction(c, "vuln_red"), "lm_red": _fraction(c, "lm_red"),
                                  "coverage": c.get("coverage"), "cost": c.get("cost")})
@@ -1260,7 +1262,8 @@ def run_import(ctx: Ctx, job_id: int) -> dict:
         report["controls_created"] += 1
         report["items"].append({"kind": "control", "name": code, "status": "created", "message": name})
 
-    scodes = {r["code"].lower() for r in ctx.conn.execute("SELECT code FROM scenarios WHERE org_id = %s", (ctx.org_id,)).fetchall()}
+    scodes = {r["code"].lower() for r in ctx.conn.execute("SELECT code FROM scenarios WHERE org_id = %s AND project_id = %s",
+                                                          (ctx.org_id, pid)).fetchall()}
     for s in preview.get("scenarios") or []:
         code = str(s.get("code") or "").strip()
         name = str(s.get("name") or "").strip()
@@ -1275,7 +1278,7 @@ def run_import(ctx: Ctx, job_id: int) -> dict:
             report["items"].append({"kind": "scenario", "name": code, "status": "skipped",
                                     "message": "A scenario with this code already exists."})
             continue
-        payload = {"code": code or None, "name": name[:200], "description": str(s.get("description") or "")[:2000],
+        payload = {"project_id": pid, "code": code or None, "name": name[:200], "description": str(s.get("description") or "")[:2000],
                    **{k: [float(x) for x in ranges[k]] for k in FACTORS}, "controls": []}
         try:
             out = save_scenario(ctx, payload, None, origin="analyst")
@@ -1354,7 +1357,7 @@ def save_risk_candidates(ctx: Ctx, items: list[dict]) -> list[dict]:
     return _candidate_rows(ctx.conn, ctx.org_id, "rc.id = ANY(%s::bigint[])", (ids,))  # type: ignore[arg-type]
 
 
-def draft_risk_candidate(ctx: Ctx, candidate_id: int) -> dict:
+def draft_risk_candidate(ctx: Ctx, candidate_id: int, project_id: str | None = None) -> dict:
     """Turn one candidate into a draft scenario. A person asked for this, so the ranges are ai_unreviewed."""
     row = ctx.conn.execute("SELECT * FROM risk_candidates WHERE id = %s AND org_id = %s FOR UPDATE",
                            (candidate_id, ctx.org_id)).fetchone()
@@ -1365,7 +1368,7 @@ def draft_risk_candidate(ctx: Ctx, candidate_id: int) -> dict:
     ranges = row["ranges"] if isinstance(row["ranges"], dict) else {}
     if not _valid_ranges(ranges):
         raise HTTPException(422, "The four ranges are not complete or not in order. Dismiss this candidate and ask the AI again.")
-    payload = {"name": str(row["name"])[:200], "description": str(row["description"] or "")[:2000],
+    payload = {"project_id": project_id, "name": str(row["name"])[:200], "description": str(row["description"] or "")[:2000],
                **{k: [float(x) for x in ranges[k]] for k in FACTORS}, "controls": []}
     out = save_scenario(ctx, payload, None, origin="ai_unreviewed")
     ctx.conn.execute("""UPDATE risk_candidates SET status = 'drafted', scenario_id = %s, decided_by = %s, decided_at = now()
