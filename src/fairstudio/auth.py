@@ -17,6 +17,7 @@ from argon2.exceptions import InvalidHashError, VerificationError
 from .db import db_global, set_org
 
 COOKIE = "fs_session"
+PLATFORM_COOKIE = "fs_platform_session"
 ROLES = ("admin", "analyst", "reviewer", "viewer")
 _ph = PasswordHasher()
 _DUMMY_HASH = _ph.hash("not-a-real-password-used-for-timing")
@@ -149,3 +150,31 @@ def role_required(*roles: str) -> Callable[..., Ctx]:
 require_admin = role_required("admin")
 require_analyst = role_required("admin", "analyst")
 require_reviewer = role_required("admin", "reviewer")
+
+
+# ---- platform owner (manages organisations outside every organisation) ---------------------------------------------
+@dataclass
+class PlatformCtx:
+    conn: psycopg.Connection
+    user_id: str
+    email: str
+    name: str
+    token_hash: str
+
+
+def get_platform_owner(request: Request, conn: psycopg.Connection = Depends(db_global)) -> PlatformCtx:
+    token = request.cookies.get(PLATFORM_COOKIE)
+    if not token:
+        raise HTTPException(401, "not signed in")
+    th = hash_token(token)
+    r = conn.execute(
+        """SELECT s.user_id, (s.expires_at > now()) AS live, u.email, u.name, u.is_active, u.is_platform_owner
+           FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = %s""", (th,)).fetchone()
+    if not r or not r["live"] or not r["is_active"] or not r["is_platform_owner"]:
+        if r and not r["live"]:
+            conn.execute("DELETE FROM sessions WHERE token_hash = %s", (th,))
+            conn.commit()
+        raise HTTPException(401, "not signed in")
+    # Platform work is outside every organisation: tenant tables stay closed.
+    set_org(conn, None)
+    return PlatformCtx(conn, str(r["user_id"]), r["email"], r["name"] or "", th)

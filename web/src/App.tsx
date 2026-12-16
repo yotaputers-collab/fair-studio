@@ -11,7 +11,6 @@ import Login from './Login';
 import ControlLibrary from './ControlLibrary';
 import Dashboard from './Dashboard';
 import Members, { ROLE_LABEL } from './Members';
-import NewOrgPage from './NewOrgPage';
 import ReportsPage from './ReportsPage';
 import RiskProjectsPage from './RiskProjectsPage';
 import RiskTrendsPage from './RiskTrendsPage';
@@ -23,7 +22,7 @@ import type { Me, RiskProject } from './types';
 
 type State = { status: 'loading' } | { status: 'out' } | { status: 'error'; message: string } | { status: 'in'; me: Me };
 type Page = 'dashboard' | 'scenarios' | 'context' | 'library' | 'register' | 'evidence' | 'agent' | 'reports' | 'projects' | 'trends' | 'help'
-  | 'setup' | 'proposals' | 'settings' | 'ai' | 'people' | 'neworg' | 'password';
+  | 'setup' | 'proposals' | 'settings' | 'ai' | 'people' | 'password';
 
 /** Pages whose data belongs to one project. */
 const PROJECT_PAGES: Page[] = ['dashboard', 'scenarios', 'register', 'library', 'reports', 'agent'];
@@ -62,14 +61,6 @@ export default function App() {
     try { applyProjects(await listRiskProjects()); }
     catch (e) { if (e instanceof AuthError) signedOut(); }
   }, [applyProjects, signedOut]);
-
-  /** Reload who you are and your organisations, for example after you create a new organisation. */
-  const refreshMe = useCallback(async () => {
-    try {
-      const next = await getMe();
-      setState((cur) => (cur.status === 'in' ? { status: 'in', me: next } : cur));
-    } catch (e) { if (e instanceof AuthError) signedOut(); }
-  }, [signedOut]);
 
   if (state.status === 'loading') return <div className="center"><p className="mu">Loading…</p></div>;
   if (state.status === 'error') return <div className="center"><div className="card narrow"><p role="alert" className="err block">{state.message}</p><button className="btn" onClick={load}>Try again</button></div></div>;
@@ -119,7 +110,6 @@ export default function App() {
     {page === 'settings' && isAdmin && <SettingsPage onSessionEnded={signedOut} />}
     {page === 'ai' && isAdmin && <AiSettingsPage onSessionEnded={signedOut} />}
     {page === 'people' && isAdmin && <Members myUserId={me.user.id} onSessionEnded={signedOut} />}
-    {page === 'neworg' && isAdmin && <NewOrgPage onSessionEnded={signedOut} onChanged={() => void refreshMe()} />}
     {page === 'password' && <ChangePassword forced={false} onDone={() => { go('dashboard'); setNotice(''); }} onCancel={() => go('dashboard')} />}
   </>;
 
@@ -166,7 +156,6 @@ export default function App() {
         <div className="grp">Admin</div>
         <button className={`nv${page === 'settings' ? ' on' : ''}`} onClick={() => go('settings')} disabled={!isAdmin} title={isAdmin ? '' : 'Admins only'}>Settings</button>
         <button className={`nv${page === 'ai' ? ' on' : ''}`} onClick={() => go('ai')} disabled={!isAdmin} title={isAdmin ? '' : 'Admins only'}>AI settings</button>
-        <button className={`nv${page === 'neworg' ? ' on' : ''}`} onClick={() => go('neworg')} disabled={!isAdmin} title={isAdmin ? '' : 'Admins only'}>New organisation</button>
         <button className={`nv${page === 'proposals' ? ' on' : ''}`} onClick={() => go('proposals')} disabled={!canEdit}
           title={canEdit ? '' : 'Analysts and admins only'}>AI proposals</button>
         <div className="spacer" />

@@ -1,6 +1,12 @@
-"""Command-line administration. Create the first organisation and its first admin:
+"""Command-line administration.
+
+Create the first organisation and its first admin:
 
     docker compose run --rm api python -m fairstudio.admin create-org-admin --org "My Bank" --email you@example.com --name "Your Name"
+
+Create a platform owner, who manages organisations at /admin:
+
+    docker compose run --rm api python -m fairstudio.admin create-platform-owner --email you@example.com --name "Your Name"
 """
 from __future__ import annotations
 
@@ -40,12 +46,35 @@ def create_org_admin(conn: psycopg.Connection, org_name: str, email: str, name: 
     return {"org_id": str(org_id), "user_id": str(user_id), "email": email}
 
 
+def create_platform_owner(conn: psycopg.Connection, email: str, name: str, password: str | None) -> dict:
+    """Make an account a platform owner. An existing account keeps its password."""
+    email = email.strip().lower()
+    user = conn.execute("SELECT id, is_active FROM users WHERE email = %s", (email,)).fetchone()
+    if user is None:
+        if not password:
+            raise ValueError("a password is required for a new user")
+        problem = password_problem(password, email)
+        if problem:
+            raise ValueError(problem)
+        user_id = conn.execute("INSERT INTO users (email, name, password_hash, is_platform_owner) VALUES (%s, %s, %s, true) RETURNING id",
+                               (email, name, hash_password(password))).fetchone()["id"]
+    else:
+        if not user["is_active"]:
+            raise ValueError("that account is switched off")
+        user_id = user["id"]
+        conn.execute("UPDATE users SET is_platform_owner = true WHERE id = %s", (user_id,))
+    return {"user_id": str(user_id), "email": email}
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="fairstudio.admin")
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("create-org-admin", help="create an organisation (if needed) and an admin user")
     c.add_argument("--org", required=True); c.add_argument("--email", required=True); c.add_argument("--name", default="")
     c.add_argument("--password-env", help="read the password from this environment variable instead of asking")
+    o = sub.add_parser("create-platform-owner", help="make an account that manages organisations at /admin")
+    o.add_argument("--email", required=True); o.add_argument("--name", default="")
+    o.add_argument("--password-env", help="read the password from this environment variable instead of asking")
     a = p.parse_args(argv)
     url = os.environ.get("DATABASE_URL")
     if not url:
@@ -62,11 +91,17 @@ def main(argv: list[str] | None = None) -> None:
             if password != getpass.getpass("Repeat password: "):
                 sys.exit("Passwords do not match")
         try:
-            out = create_org_admin(conn, a.org, a.email, a.name, password)
+            if a.cmd == "create-platform-owner":
+                out = create_platform_owner(conn, a.email, a.name, password)
+            else:
+                out = create_org_admin(conn, a.org, a.email, a.name, password)
         except ValueError as e:
             sys.exit(str(e))
         conn.commit()
-    print(f"Done. {out['email']} is an admin of '{a.org}'.")
+    if a.cmd == "create-platform-owner":
+        print(f"Done. {out['email']} is a platform owner. Sign in at /admin.")
+    else:
+        print(f"Done. {out['email']} is an admin of '{a.org}'.")
 
 
 if __name__ == "__main__":

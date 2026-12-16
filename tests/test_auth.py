@@ -2,7 +2,7 @@ import json
 import pytest
 from conftest import PW, make_client, needs_db
 from fairstudio import auth
-from fairstudio.admin import create_org_admin
+from fairstudio.admin import create_org_admin, create_platform_owner
 
 pytestmark = needs_db
 SCN = json.load(open("examples/scn_01.json"))
@@ -184,21 +184,31 @@ def test_admin_command_creates_orgs_and_reuses_existing_people(world):
     world.owner.rollback()
 
 
-def test_web_admin_creates_an_organisation_and_its_first_admin(world):
+def test_platform_owner_creates_an_organisation_and_its_first_admin(world):
     admin = world.signed_in()
     org_new, new_email, temp = f"Org Web {world.tag}", world.email("webadmin"), "Temporary-Pass-7391"
     base = {"name": org_new, "admin_email": new_email, "admin_name": "Web Admin", "initial_password": temp}
     analyst = world.member(admin, "plain", "analyst")
-    assert analyst.post("/orgs", json=base).status_code == 403                     # admins only
-    blank = admin.post("/orgs", json={**base, "name": "   "})
+    # an organisation admin can no longer create organisations or use the platform page
+    assert analyst.post("/orgs", json=base).status_code in (404, 405)
+    assert admin.post("/orgs", json=base).status_code in (404, 405)
+    assert admin.get("/platform/orgs").status_code == 401
+    assert make_client().post("/platform/auth/login", json={"email": world.admin, "password": PW}).status_code == 401
+    assert make_client().post("/platform/auth/login", json={"email": world.platform_email, "password": "wrong-password-123"}).status_code == 401
+    p = world.platform_client()
+    token = p.cookies["fs_platform_session"]
+    assert "fs_session" not in p.cookies
+    assert world.q("SELECT 1 FROM sessions WHERE token_hash = %s AND org_id IS NULL", auth.hash_token(token))
+    assert p.get("/platform/auth/me").json()["user"]["email"] == world.platform_email
+    blank = p.post("/platform/orgs", json={**base, "name": "   "})
     assert blank.status_code == 422 and blank.json()["detail"] == "Give the organisation a name"
-    assert admin.post("/orgs", json={**base, "name": world.org_a}).status_code == 409
-    dup = admin.post("/orgs", json={**base, "name": world.org_a.upper()})
+    assert p.post("/platform/orgs", json={**base, "name": world.org_a}).status_code == 409
+    dup = p.post("/platform/orgs", json={**base, "name": world.org_a.upper()})
     assert dup.status_code == 409 and dup.json()["detail"] == "An organisation with this name already exists"
-    assert admin.post("/orgs", json={**base, "admin_email": "not-an-email"}).status_code == 422
-    assert admin.post("/orgs", json={**base, "initial_password": None}).status_code == 422
-    assert admin.post("/orgs", json={**base, "initial_password": "short"}).status_code == 422
-    r = admin.post("/orgs", json=base)
+    assert p.post("/platform/orgs", json={**base, "admin_email": "not-an-email"}).status_code == 422
+    assert p.post("/platform/orgs", json={**base, "initial_password": None}).status_code == 422
+    assert p.post("/platform/orgs", json={**base, "initial_password": "short"}).status_code == 422
+    r = p.post("/platform/orgs", json=base)
     assert r.status_code == 201, r.text
     out = r.json()
     assert out["name"] == org_new and out["new_user"] is True and out["admin"]["role"] == "admin"
@@ -208,19 +218,68 @@ def test_web_admin_creates_an_organisation_and_its_first_admin(world):
     assert c.post("/auth/change-password", json={"current_password": temp, "new_password": PW}).status_code == 200
     assert c.get("/auth/me").json()["org"]["role"] == "admin"
     assert world.q("SELECT 1 FROM audit_log WHERE org_id = %s AND type = 'org_admin_created'", out["org_id"])
+    listed = p.get("/platform/orgs").json()
+    mine = next(o for o in listed if o["id"] == out["org_id"])
+    assert mine["people"] == 1 and mine["projects"] == 0
     # an existing person can be the first admin and keeps their own password
     existing = world.email("already")
     assert admin.post("/orgs/current/members", json={"email": existing, "name": "Already", "role": "analyst", "initial_password": temp}).status_code == 201
     ex = world.signed_in(existing, temp)
     assert ex.post("/auth/change-password", json={"current_password": temp, "new_password": PW}).status_code == 200
     org_two = f"Org Web Two {world.tag}"
-    r2 = admin.post("/orgs", json={"name": org_two, "admin_email": existing, "admin_name": "ignored"})
+    r2 = p.post("/platform/orgs", json={"name": org_two, "admin_email": existing, "admin_name": "ignored"})
     assert r2.status_code == 201 and r2.json()["new_user"] is False
     assert org_two in {o["name"] for o in ex.get("/auth/me").json()["orgs"]}
     # an account that is switched off cannot be the first admin
     world.x("UPDATE users SET is_active = false WHERE email = %s", existing)
-    off = admin.post("/orgs", json={"name": f"Org Off {world.tag}", "admin_email": existing})
+    off = p.post("/platform/orgs", json={"name": f"Org Off {world.tag}", "admin_email": existing})
     assert off.status_code == 409 and off.json()["detail"] == "That account is switched off. Ask an administrator to switch it on."
+
+
+def test_platform_owner_deletes_an_organisation_and_all_its_data(world):
+    p = world.platform_client()
+    org_new, new_email, temp = f"Org Del {world.tag}", world.email("deladmin"), "Temporary-Pass-7391"
+    r = p.post("/platform/orgs", json={"name": org_new, "admin_email": new_email, "admin_name": "Del Admin", "initial_password": temp})
+    assert r.status_code == 201, r.text
+    oid = r.json()["org_id"]
+    c = world.signed_in(new_email, temp)
+    assert c.post("/auth/change-password", json={"current_password": temp, "new_password": PW}).status_code == 200
+    pr = c.post("/risk-projects", json={"name": "P1", "year": 2026, "risk_score": 0, "note": ""})
+    assert pr.status_code == 201, pr.text
+    world.x("INSERT INTO scenarios (org_id, project_id, code, name) VALUES (%s, %s, 'SCN-DEL', 'Delete me')", oid, pr.json()["id"])
+    world.x("INSERT INTO controls (org_id, project_id, code, name) VALUES (%s, %s, 'CTRL-DEL', 'Delete me')", oid, pr.json()["id"])
+    # only the platform owner can delete, and the name must match
+    assert world.signed_in().request("DELETE", f"/platform/orgs/{oid}", json={"confirm_name": org_new}).status_code == 401
+    wrong = p.request("DELETE", f"/platform/orgs/{oid}", json={"confirm_name": "Wrong name"})
+    assert wrong.status_code == 422 and wrong.json()["detail"] == "Type the organisation name exactly to confirm"
+    assert p.request("DELETE", "/platform/orgs/00000000-0000-0000-0000-000000000000", json={"confirm_name": "x"}).status_code == 404
+    assert p.request("DELETE", "/platform/orgs/not-a-uuid", json={"confirm_name": "x"}).status_code == 404
+    assert world.q("SELECT 1 FROM organisations WHERE id = %s", oid)                    # the failed attempts changed nothing
+    d = p.request("DELETE", f"/platform/orgs/{oid}", json={"confirm_name": org_new})
+    assert d.status_code == 200, d.text
+    assert world.q("SELECT 1 FROM organisations WHERE id = %s", oid) == []
+    assert world.q("SELECT 1 FROM risk_projects WHERE org_id = %s", oid) == []
+    assert world.q("SELECT 1 FROM scenarios WHERE code = 'SCN-DEL'") == []
+    assert world.q("SELECT 1 FROM controls WHERE code = 'CTRL-DEL'") == []
+    assert world.q("SELECT 1 FROM memberships WHERE org_id = %s", oid) == []
+    assert world.q("SELECT 1 FROM users WHERE email = %s", new_email) == []           # the account went with the organisation
+    assert world.q("SELECT 1 FROM organisations WHERE name = %s", world.org_a)          # other organisations stay
+    assert world.q("SELECT 1 FROM auth_events WHERE type = 'org_deleted' AND email = %s", world.platform_email)
+    assert p.get("/platform/auth/me").status_code == 200
+
+
+def test_platform_owner_command_and_logout(world):
+    # an existing account keeps its password and can be made a platform owner
+    out = create_platform_owner(world.owner, world.admin, "ignored", None); world.owner.commit()
+    assert out["email"] == world.admin
+    p = world.platform_client(world.admin)
+    assert p.post("/platform/auth/logout").status_code == 200
+    assert p.get("/platform/auth/me").status_code == 401
+    with pytest.raises(ValueError):
+        create_platform_owner(world.owner, world.email("new-platform"), "x", None)
+    with pytest.raises(ValueError):
+        create_platform_owner(world.owner, world.email("new-platform"), "x", "short")
+    world.owner.rollback()
 
 
 def test_password_rules():

@@ -10,13 +10,14 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 from . import auth
-from .auth import Ctx, ROLES, get_ctx_any, require_admin
+from .auth import Ctx, PlatformCtx, get_ctx_any, get_platform_owner, require_admin
 from .db import db_global, set_org
 
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 Role = Literal["admin", "analyst", "reviewer", "viewer"]
 auth_router = APIRouter(prefix="/auth", tags=["auth"])
 orgs_router = APIRouter(prefix="/orgs", tags=["organisations"])
+platform_router = APIRouter(prefix="/platform", tags=["platform"])
 
 
 def _client_ip(request: Request) -> str:
@@ -161,6 +162,7 @@ class ResetIn(BaseModel):
     initial_password: str = Field(max_length=256)
 
 
+# ---- platform owner: organisations are managed outside every organisation -------------------------------------------
 class OrgIn(BaseModel):
     name: str = Field(default="", max_length=200)
     admin_email: str = Field(max_length=254)
@@ -168,9 +170,62 @@ class OrgIn(BaseModel):
     initial_password: str | None = Field(default=None, max_length=256)
 
 
-@orgs_router.post("", status_code=201)
-def create_org(body: OrgIn, ctx: Ctx = Depends(require_admin)) -> dict:
-    """Create an organisation and its first admin. Only an admin of the current organisation can do this."""
+@platform_router.post("/auth/login")
+def platform_login(body: LoginIn, request: Request, response: Response, conn: psycopg.Connection = Depends(db_global)) -> dict:
+    email, ip = body.email.strip().lower(), _client_ip(request)
+    key = f"platform|{ip}|{email}"
+    if auth.throttled(key):
+        raise HTTPException(429, "Too many sign-in attempts. Wait a few minutes and try again.")
+    u = conn.execute("SELECT id, email, name, password_hash, is_active, is_platform_owner FROM users WHERE email = %s", (email,)).fetchone()
+    ok = auth.verify_password(u["password_hash"] if u else None, body.password) and bool(u and u["is_active"] and u["is_platform_owner"])
+    if not ok:
+        auth.record_failure(key)
+        _event(conn, "login_failed", u["id"] if u else None, email, ip)
+        conn.commit()
+        raise HTTPException(401, "Email or password is incorrect")
+    if auth.needs_rehash(u["password_hash"]):
+        conn.execute("UPDATE users SET password_hash = %s WHERE id = %s", (auth.hash_password(body.password), u["id"]))
+    token = auth.new_token()
+    conn.execute("INSERT INTO sessions (token_hash, user_id, org_id, expires_at) VALUES (%s, %s, NULL, now() + make_interval(secs => %s))",
+                 (auth.hash_token(token), u["id"], auth.session_seconds()))
+    _event(conn, "login", u["id"], email, ip)
+    auth.clear_failures(key)
+    response.set_cookie(auth.PLATFORM_COOKIE, token, max_age=auth.session_seconds(), httponly=True, samesite="lax",
+                        secure=auth.cookie_secure(), path="/")
+    return {"user": {"id": str(u["id"]), "email": u["email"], "name": u["name"] or ""}}
+
+
+@platform_router.get("/auth/me")
+def platform_me(ctx: PlatformCtx = Depends(get_platform_owner)) -> dict:
+    return {"user": {"id": ctx.user_id, "email": ctx.email, "name": ctx.name}}
+
+
+@platform_router.post("/auth/logout")
+def platform_logout(response: Response, ctx: PlatformCtx = Depends(get_platform_owner)) -> dict:
+    ctx.conn.execute("DELETE FROM sessions WHERE token_hash = %s", (ctx.token_hash,))
+    _event(ctx.conn, "logout", ctx.user_id, ctx.email)
+    response.delete_cookie(auth.PLATFORM_COOKIE, path="/")
+    return {"status": "signed out"}
+
+
+@platform_router.get("/orgs")
+def platform_list_orgs(ctx: PlatformCtx = Depends(get_platform_owner)) -> list[dict]:
+    rows = ctx.conn.execute("""SELECT o.id, o.name, o.created_at,
+                                      (SELECT count(*) FROM memberships m WHERE m.org_id = o.id AND m.is_active) AS people
+                               FROM organisations o ORDER BY o.name""").fetchall()
+    out = []
+    for r in rows:
+        set_org(ctx.conn, str(r["id"]))
+        projects = ctx.conn.execute("SELECT count(*) AS n FROM risk_projects").fetchone()["n"]
+        out.append({"id": str(r["id"]), "name": r["name"], "created_at": r["created_at"].isoformat(),
+                    "people": r["people"], "projects": projects})
+    set_org(ctx.conn, None)
+    return out
+
+
+@platform_router.post("/orgs", status_code=201)
+def platform_create_org(body: OrgIn, ctx: PlatformCtx = Depends(get_platform_owner)) -> dict:
+    """Create an organisation and its first admin. Only a platform owner can do this."""
     name = body.name.strip()
     if not name:
         raise HTTPException(422, "Give the organisation a name")
@@ -198,9 +253,48 @@ def create_org(body: OrgIn, ctx: Ctx = Depends(require_admin)) -> dict:
     # The audit row belongs to the new organisation, so scope the insert to it.
     set_org(ctx.conn, org_id)
     ctx.conn.execute("INSERT INTO audit_log (org_id, user_id, type, detail) VALUES (%s, %s, 'org_admin_created', %s)",
-                     (org_id, ctx.user_id, Jsonb({"via": "web", "email": email})))
-    set_org(ctx.conn, ctx.org_id)
+                     (org_id, ctx.user_id, Jsonb({"via": "platform", "email": email})))
+    set_org(ctx.conn, None)
     return {"org_id": org_id, "name": name, "new_user": user is None, "admin": _member(ctx.conn, org_id, user_id)}
+
+
+# Child tables first, so foreign keys never block the delete. audit_log is append-only for the app role, so it stays.
+_ORG_TABLES = ("simulations", "input_evidence", "scenario_control_evidence", "control_suggestions", "ai_suggestions",
+               "scenario_controls", "scenario_inputs", "reviews", "risk_candidates", "import_rows", "import_jobs",
+               "scenarios", "controls", "risk_projects", "evidence", "assets", "org_skills", "ai_changes",
+               "org_settings", "org_context")
+
+
+class DeleteOrgIn(BaseModel):
+    confirm_name: str = Field(default="", max_length=200)
+
+
+@platform_router.delete("/orgs/{org_id}")
+def platform_delete_org(org_id: str, body: DeleteOrgIn, ctx: PlatformCtx = Depends(get_platform_owner)) -> dict:
+    """Delete an organisation and all its data. The caller must type the exact organisation name."""
+    try:
+        org = ctx.conn.execute("SELECT id, name FROM organisations WHERE id = %s", (org_id,)).fetchone()
+    except psycopg.errors.InvalidTextRepresentation:
+        ctx.conn.rollback()
+        org = None
+    if not org:
+        raise HTTPException(404, "No such organisation")
+    if body.confirm_name.strip() != org["name"]:
+        raise HTTPException(422, "Type the organisation name exactly to confirm")
+    oid = str(org["id"])
+    set_org(ctx.conn, oid)
+    members = [str(r["user_id"]) for r in ctx.conn.execute("SELECT user_id FROM memberships WHERE org_id = %s", (oid,)).fetchall()]
+    for table in _ORG_TABLES:
+        ctx.conn.execute(f"DELETE FROM {table} WHERE org_id = %s", (oid,))
+    ctx.conn.execute("DELETE FROM organisations WHERE id = %s", (oid,))
+    if members:
+        ctx.conn.execute("DELETE FROM sessions WHERE user_id = ANY(%s::uuid[])", (members,))
+        # Accounts that belonged only to this organisation go too; platform owners stay.
+        ctx.conn.execute("""DELETE FROM users WHERE id = ANY(%s::uuid[]) AND NOT is_platform_owner
+                            AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = users.id)""", (members,))
+    set_org(ctx.conn, None)
+    _event(ctx.conn, "org_deleted", ctx.user_id, ctx.email)
+    return {"status": "organisation deleted"}
 
 
 def _member(conn: psycopg.Connection, org_id: str, user_id: str) -> dict | None:

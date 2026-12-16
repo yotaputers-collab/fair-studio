@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import ControlLibrary from '../src/ControlLibrary';
 import Dashboard from '../src/Dashboard';
-import NewOrgPage from '../src/NewOrgPage';
+import PlatformApp from '../src/PlatformApp';
 import Scenarios from '../src/Scenarios';
 import SettingsPage from '../src/SettingsPage';
 import { control, detail, emptyDash, fullDash, member, mockApi, orgSettings, row } from './helpers';
@@ -163,19 +163,35 @@ it('is read-only for viewers', async () => {
   expect(screen.getByText('Not implemented')).toBeInTheDocument();
 });
 
-// ---- new organisation ------------------------------------------------------------------------------------------------
-it('creates an organisation with its first admin and shows a clear server error for a duplicate name', async () => {
-  const changed = vi.fn();
+// ---- platform owner: organisation manager (outside every organisation) ------------------------------------------------
+const platformUser = { user: { id: 'p1', email: 'owner@example.test', name: 'Owner' } };
+const platformOrg = (over: Record<string, unknown> = {}) => ({ id: 'o1', name: 'Existing Bank', created_at: '2026-12-01T00:00:00Z', people: 2, projects: 1, ...over });
+
+it('signs a platform owner in and creates an organisation with its first admin', async () => {
+  let signedIn = false;
   const api = mockApi({
-    'POST /api/orgs': (b) => (b.name === 'Existing Bank'
+    'GET /api/platform/auth/me': () => (signedIn ? { body: platformUser } : { status: 401, body: { detail: 'not signed in' } }),
+    'POST /api/platform/auth/login': (b) => (b.password === 'Right-Password-1'
+      ? (signedIn = true, { body: platformUser }) : { status: 401, body: { detail: 'Email or password is incorrect' } }),
+    'GET /api/platform/orgs': { body: [platformOrg()] },
+    'POST /api/platform/orgs': (b) => (b.name === 'Existing Bank'
       ? { status: 409, body: { detail: 'An organisation with this name already exists' } }
       : { status: 201, body: { org_id: 'o9', name: b.name, new_user: true,
           admin: member({ user_id: 'u9', email: b.admin_email, name: b.admin_name, role: 'admin', must_change_password: true }) } }),
   });
-  render(<NewOrgPage onSessionEnded={ended} onChanged={changed} />);
+  render(<PlatformApp />);
+  expect(await screen.findByRole('heading', { name: 'Organisation manager' })).toBeInTheDocument();
+  await userEvent.type(screen.getByLabelText('Email'), 'owner@example.test');
+  await userEvent.type(screen.getByLabelText('Password'), 'wrong');
+  await click('Sign in');
+  expect(await screen.findByText('Email or password is incorrect')).toBeInTheDocument();
+  await userEvent.clear(screen.getByLabelText('Password')); await userEvent.type(screen.getByLabelText('Password'), 'Right-Password-1');
+  await click('Sign in');
+  expect(await screen.findByRole('heading', { name: 'Organisations' })).toBeInTheDocument();
+  expect(await screen.findByText('Existing Bank')).toBeInTheDocument();
   await click('Create organisation');
   expect(screen.getByText('Give the organisation a name.')).toBeInTheDocument();
-  expect(api.count('POST /api/orgs')).toBe(0);
+  expect(api.count('POST /api/platform/orgs')).toBe(0);
   await userEvent.type(screen.getByLabelText('Organisation name'), 'Existing Bank');
   await userEvent.type(screen.getByLabelText('Admin email'), 'new@example.test');
   await userEvent.type(screen.getByLabelText(/Temporary password/), 'Temporary-Pass-7391');
@@ -185,9 +201,28 @@ it('creates an organisation with its first admin and shows a clear server error 
   await userEvent.type(screen.getByLabelText('Admin name'), 'Ngozi');
   await click('Create organisation');
   expect(await screen.findByText(/The organisation "New Bank" is created/)).toBeInTheDocument();
-  expect(changed).toHaveBeenCalled();
-  expect(api.calls.find((c) => c.key === 'POST /api/orgs')!.body).toEqual({ name: 'Existing Bank', admin_email: 'new@example.test', admin_name: '', initial_password: 'Temporary-Pass-7391' });
+  expect(api.calls.find((c) => c.key === 'POST /api/platform/orgs')!.body).toEqual({ name: 'Existing Bank', admin_email: 'new@example.test', admin_name: '', initial_password: 'Temporary-Pass-7391' });
   expect(screen.getByLabelText('Organisation name')).toHaveValue('');
+});
+
+it('deletes an organisation only after the name is typed', async () => {
+  const api = mockApi({
+    'GET /api/platform/auth/me': { body: platformUser },
+    'GET /api/platform/orgs': { body: [platformOrg()] },
+    'DELETE /api/platform/orgs/o1': { body: { status: 'organisation deleted' } },
+  });
+  render(<PlatformApp />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Delete Existing Bank' }));
+  const form = screen.getByRole('form', { name: 'Confirm delete Existing Bank' });
+  const box = form.querySelector('input')!;
+  await userEvent.type(box, 'wrong');
+  await userEvent.click(screen.getByRole('button', { name: 'Delete organisation' }));
+  expect(screen.getByText('Type the organisation name exactly to confirm.')).toBeInTheDocument();
+  expect(api.count('DELETE /api/platform/orgs/o1')).toBe(0);
+  await userEvent.clear(box); await userEvent.type(box, 'Existing Bank');
+  await userEvent.click(screen.getByRole('button', { name: 'Delete organisation' }));
+  expect(await screen.findByText(/and all its data are deleted/)).toBeInTheDocument();
+  expect(api.calls.find((c) => c.key === 'DELETE /api/platform/orgs/o1')!.body).toEqual({ confirm_name: 'Existing Bank' });
 });
 
 // ---- settings --------------------------------------------------------------------------------------------------------

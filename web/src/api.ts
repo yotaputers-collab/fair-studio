@@ -68,9 +68,20 @@ export const updateMember = (id: string, patch: { role?: Role; is_active?: boole
 export const resetPassword = (id: string, initial_password: string) =>
   request<{ status: string }>('POST', `/orgs/current/members/${id}/reset-password`, { initial_password });
 
+// ---- platform owner: manages organisations outside every organisation -------------------------------------------------
+export interface PlatformUser { id: string; email: string; name: string }
+export interface PlatformOrg { id: string; name: string; created_at: string; people: number; projects: number }
+export const platformMe = () => request<{ user: PlatformUser }>('GET', '/platform/auth/me');
+export const platformLogin = (email: string, password: string) =>
+  request<{ user: PlatformUser }>('POST', '/platform/auth/login', { email, password }, { keepOn401: true });
+export const platformLogout = () => request<{ status: string }>('POST', '/platform/auth/logout');
+export const listOrganisations = () => request<PlatformOrg[]>('GET', '/platform/orgs');
+
 export interface NewOrgInput { name: string; admin_email: string; admin_name: string; initial_password?: string }
 export interface NewOrgResult { org_id: string; name: string; new_user: boolean; admin: Member }
-export const createOrganisation = (o: NewOrgInput) => request<NewOrgResult>('POST', '/orgs', o);
+export const createOrganisation = (o: NewOrgInput) => request<NewOrgResult>('POST', '/platform/orgs', o);
+export const deleteOrganisation = (id: string, confirm_name: string) =>
+  request<{ status: string }>('DELETE', `/platform/orgs/${id}`, { confirm_name });
 
 export const getSettings = () => request<OrgSettings>('GET', '/orgs/current/settings');
 export const putSettings = (s: OrgSettings) => request<OrgSettings>('PUT', '/orgs/current/settings', s);

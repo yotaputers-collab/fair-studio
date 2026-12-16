@@ -26,6 +26,16 @@ Create the first organisation and its admin (asks for a password, 12+ characters
 
 Then open **http://127.0.0.1:3000** and sign in. API docs for developers: http://127.0.0.1:8000/docs.
 
+### Manage organisations (platform owner)
+A platform owner creates and deletes organisations on a separate page at **http://127.0.0.1:3000/admin**.
+This page sits outside every organisation and has its own sign-in. Organisation admins cannot create organisations.
+Make the first platform owner with the server command (asks for a password, 12+ characters):
+
+    docker compose run --rm api python -m fairstudio.admin create-platform-owner --email you@example.com --name "Your Name"
+
+On the /admin page the platform owner can create an organisation with its first admin, see all organisations,
+and delete an organisation. Delete asks you to type the organisation name, then removes the organisation and all its data.
+
 ### Demo data (optional)
 Fill a demo organisation with 4 scenarios, 20 controls, 5 assets and an appetite of ₦50M:
 
@@ -81,7 +91,7 @@ database and start fresh.
   pinned versions, the migration runner and first-admin command against real Postgres 16, the API behind a real nginx using the
   exact config, and all tests. Expect to run `docker compose up --build` once and report any error.
 - No self-service "forgot password", email invitations, two-factor sign-in or single sign-on yet. An admin resets passwords.
-- Admins create organisations on the **New organisation** page in the web app, or with the command line above. There is no screen for the audit log yet.
+- A platform owner creates and deletes organisations on the separate **/admin** page, or with `create-org-admin` on the command line. Delete leaves the append-only audit rows of the deleted organisation in place. There is no screen for the audit log yet.
 - The lockout counter is in memory: it resets when the API restarts and is per API process.
 - Over plain http (local use) the cookie cannot be marked Secure. Put a TLS reverse proxy in front for anything beyond your own
   machine and set `COOKIE_SECURE=true`. Ports are bound to 127.0.0.1 only.

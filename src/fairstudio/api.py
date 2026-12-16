@@ -19,7 +19,7 @@ from .agent.tools import Tool
 from . import nist, providers, simcore, store
 from . import workbook as workbook_reader
 from .auth import Ctx, get_ctx, require_admin, require_analyst
-from .routes import auth_router, orgs_router
+from .routes import auth_router, orgs_router, platform_router
 from .routes_data import (assets_router, context_router, controls_router, dashboard_router, evidence_router,
                           risk_projects_router, scenarios_router, settings_router)
 from .engine import ENGINE_VERSION
@@ -40,6 +40,7 @@ async def require_csrf_header(request: Request, call_next):
 
 app.include_router(auth_router)
 app.include_router(orgs_router)
+app.include_router(platform_router)
 app.include_router(settings_router)
 app.include_router(context_router)
 app.include_router(assets_router)

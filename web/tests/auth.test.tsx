@@ -59,7 +59,7 @@ it('gives a viewer a read-only workspace and disables admin pages', async () => 
   render(<App />);
   await screen.findByText('Your role: Viewer');
   expect(screen.getByRole('button', { name: 'Org & users' })).toBeDisabled(); expect(screen.getByRole('button', { name: 'Settings' })).toBeDisabled();
-  expect(screen.getByRole('button', { name: 'New organisation' })).toBeDisabled();
+  expect(screen.queryByRole('button', { name: 'New organisation' })).toBeNull();
   await click('Scenarios'); await screen.findByText('Phishing attack');
   expect(screen.queryByRole('button', { name: '+ New scenario' })).toBeNull();
   await click('Control library'); await screen.findByText('MFA for all users');

@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from psycopg.rows import dict_row
 
 from fairstudio import auth
-from fairstudio.admin import create_org_admin
+from fairstudio.admin import create_org_admin, create_platform_owner
 from fairstudio.api import app
 
 def _db_url(user: str, password: str | None, url: str | None) -> str | None:
@@ -39,6 +39,8 @@ class World:
         self.org_a, self.org_b = f"Org A {self.tag}", f"Org B {self.tag}"
         self.admin = f"admin.{self.tag}@example.test"
         self.a = create_org_admin(owner, self.org_a, self.admin, "Admin A", PW)
+        self.platform_email = f"platform.{self.tag}@example.test"
+        self.platform_id = create_platform_owner(owner, self.platform_email, "Platform Owner", PW)["user_id"]
         self.owner.commit()
 
     def email(self, label: str) -> str:
@@ -56,6 +58,13 @@ class World:
     def signed_in(self, email: str | None = None, password: str = PW) -> TestClient:
         c = make_client()
         r = c.post("/auth/login", json={"email": email or self.admin, "password": password})
+        assert r.status_code == 200, r.text
+        return c
+
+    def platform_client(self, email: str | None = None, password: str = PW) -> TestClient:
+        """Sign in as a platform owner on the separate organisation manager."""
+        c = make_client()
+        r = c.post("/platform/auth/login", json={"email": email or self.platform_email, "password": password})
         assert r.status_code == 200, r.text
         return c
 
