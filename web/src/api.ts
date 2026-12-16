@@ -68,6 +68,10 @@ export const updateMember = (id: string, patch: { role?: Role; is_active?: boole
 export const resetPassword = (id: string, initial_password: string) =>
   request<{ status: string }>('POST', `/orgs/current/members/${id}/reset-password`, { initial_password });
 
+export interface NewOrgInput { name: string; admin_email: string; admin_name: string; initial_password?: string }
+export interface NewOrgResult { org_id: string; name: string; new_user: boolean; admin: Member }
+export const createOrganisation = (o: NewOrgInput) => request<NewOrgResult>('POST', '/orgs', o);
+
 export const getSettings = () => request<OrgSettings>('GET', '/orgs/current/settings');
 export const putSettings = (s: OrgSettings) => request<OrgSettings>('PUT', '/orgs/current/settings', s);
 

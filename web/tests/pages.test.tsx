@@ -3,9 +3,10 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import ControlLibrary from '../src/ControlLibrary';
 import Dashboard from '../src/Dashboard';
+import NewOrgPage from '../src/NewOrgPage';
 import Scenarios from '../src/Scenarios';
 import SettingsPage from '../src/SettingsPage';
-import { control, detail, emptyDash, fullDash, mockApi, orgSettings, row } from './helpers';
+import { control, detail, emptyDash, fullDash, member, mockApi, orgSettings, row } from './helpers';
 
 const ended = vi.fn(), open = vi.fn(), goS = vi.fn(), goL = vi.fn(), newS = vi.fn();
 beforeEach(() => { [ended, open, goS, goL, newS].forEach((f) => f.mockReset()); });
@@ -160,6 +161,33 @@ it('is read-only for viewers', async () => {
   await screen.findByText('MFA for all users');
   expect(screen.queryByRole('button', { name: '+ Add control' })).toBeNull(); expect(screen.queryByLabelText('Status of CTRL-003')).toBeNull();
   expect(screen.getByText('Not implemented')).toBeInTheDocument();
+});
+
+// ---- new organisation ------------------------------------------------------------------------------------------------
+it('creates an organisation with its first admin and shows a clear server error for a duplicate name', async () => {
+  const changed = vi.fn();
+  const api = mockApi({
+    'POST /api/orgs': (b) => (b.name === 'Existing Bank'
+      ? { status: 409, body: { detail: 'An organisation with this name already exists' } }
+      : { status: 201, body: { org_id: 'o9', name: b.name, new_user: true,
+          admin: member({ user_id: 'u9', email: b.admin_email, name: b.admin_name, role: 'admin', must_change_password: true }) } }),
+  });
+  render(<NewOrgPage onSessionEnded={ended} onChanged={changed} />);
+  await click('Create organisation');
+  expect(screen.getByText('Give the organisation a name.')).toBeInTheDocument();
+  expect(api.count('POST /api/orgs')).toBe(0);
+  await userEvent.type(screen.getByLabelText('Organisation name'), 'Existing Bank');
+  await userEvent.type(screen.getByLabelText('Admin email'), 'new@example.test');
+  await userEvent.type(screen.getByLabelText(/Temporary password/), 'Temporary-Pass-7391');
+  await click('Create organisation');
+  expect(await screen.findByText('An organisation with this name already exists')).toBeInTheDocument();
+  await userEvent.clear(screen.getByLabelText('Organisation name')); await userEvent.type(screen.getByLabelText('Organisation name'), 'New Bank');
+  await userEvent.type(screen.getByLabelText('Admin name'), 'Ngozi');
+  await click('Create organisation');
+  expect(await screen.findByText(/The organisation "New Bank" is created/)).toBeInTheDocument();
+  expect(changed).toHaveBeenCalled();
+  expect(api.calls.find((c) => c.key === 'POST /api/orgs')!.body).toEqual({ name: 'Existing Bank', admin_email: 'new@example.test', admin_name: '', initial_password: 'Temporary-Pass-7391' });
+  expect(screen.getByLabelText('Organisation name')).toHaveValue('');
 });
 
 // ---- settings --------------------------------------------------------------------------------------------------------

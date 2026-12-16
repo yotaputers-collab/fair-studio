@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from . import auth
 from .auth import Ctx, ROLES, get_ctx_any, require_admin
-from .db import db_global
+from .db import db_global, set_org
 
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 Role = Literal["admin", "analyst", "reviewer", "viewer"]
@@ -159,6 +159,48 @@ class MemberPatch(BaseModel):
 
 class ResetIn(BaseModel):
     initial_password: str = Field(max_length=256)
+
+
+class OrgIn(BaseModel):
+    name: str = Field(default="", max_length=200)
+    admin_email: str = Field(max_length=254)
+    admin_name: str = Field(default="", max_length=200)
+    initial_password: str | None = Field(default=None, max_length=256)
+
+
+@orgs_router.post("", status_code=201)
+def create_org(body: OrgIn, ctx: Ctx = Depends(require_admin)) -> dict:
+    """Create an organisation and its first admin. Only an admin of the current organisation can do this."""
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(422, "Give the organisation a name")
+    # Lock on the name, so two simultaneous requests cannot both pass the duplicate check.
+    ctx.conn.execute("SELECT pg_advisory_xact_lock(hashtext(lower(%s)))", (name,))
+    if ctx.conn.execute("SELECT 1 FROM organisations WHERE lower(name) = lower(%s)", (name,)).fetchone():
+        raise HTTPException(409, "An organisation with this name already exists")
+    email = _email(body.admin_email)
+    user = ctx.conn.execute("SELECT id, is_active FROM users WHERE email = %s", (email,)).fetchone()
+    if user:
+        if not user["is_active"]:
+            raise HTTPException(409, "That account is switched off. Ask an administrator to switch it on.")
+        user_id = str(user["id"])
+    else:
+        if not body.initial_password:
+            raise HTTPException(422, "Set a temporary password for the new admin")
+        problem = auth.password_problem(body.initial_password, email)
+        if problem:
+            raise HTTPException(422, problem)
+        user_id = str(ctx.conn.execute(
+            "INSERT INTO users (email, name, password_hash, must_change_password) VALUES (%s, %s, %s, true) RETURNING id",
+            (email, body.admin_name.strip(), auth.hash_password(body.initial_password))).fetchone()["id"])
+    org_id = str(ctx.conn.execute("INSERT INTO organisations (name) VALUES (%s) RETURNING id", (name,)).fetchone()["id"])
+    ctx.conn.execute("INSERT INTO memberships (org_id, user_id, role) VALUES (%s, %s, 'admin')", (org_id, user_id))
+    # The audit row belongs to the new organisation, so scope the insert to it.
+    set_org(ctx.conn, org_id)
+    ctx.conn.execute("INSERT INTO audit_log (org_id, user_id, type, detail) VALUES (%s, %s, 'org_admin_created', %s)",
+                     (org_id, ctx.user_id, Jsonb({"via": "web", "email": email})))
+    set_org(ctx.conn, ctx.org_id)
+    return {"org_id": org_id, "name": name, "new_user": user is None, "admin": _member(ctx.conn, org_id, user_id)}
 
 
 def _member(conn: psycopg.Connection, org_id: str, user_id: str) -> dict | None:

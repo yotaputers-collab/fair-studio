@@ -184,6 +184,45 @@ def test_admin_command_creates_orgs_and_reuses_existing_people(world):
     world.owner.rollback()
 
 
+def test_web_admin_creates_an_organisation_and_its_first_admin(world):
+    admin = world.signed_in()
+    org_new, new_email, temp = f"Org Web {world.tag}", world.email("webadmin"), "Temporary-Pass-7391"
+    base = {"name": org_new, "admin_email": new_email, "admin_name": "Web Admin", "initial_password": temp}
+    analyst = world.member(admin, "plain", "analyst")
+    assert analyst.post("/orgs", json=base).status_code == 403                     # admins only
+    blank = admin.post("/orgs", json={**base, "name": "   "})
+    assert blank.status_code == 422 and blank.json()["detail"] == "Give the organisation a name"
+    assert admin.post("/orgs", json={**base, "name": world.org_a}).status_code == 409
+    dup = admin.post("/orgs", json={**base, "name": world.org_a.upper()})
+    assert dup.status_code == 409 and dup.json()["detail"] == "An organisation with this name already exists"
+    assert admin.post("/orgs", json={**base, "admin_email": "not-an-email"}).status_code == 422
+    assert admin.post("/orgs", json={**base, "initial_password": None}).status_code == 422
+    assert admin.post("/orgs", json={**base, "initial_password": "short"}).status_code == 422
+    r = admin.post("/orgs", json=base)
+    assert r.status_code == 201, r.text
+    out = r.json()
+    assert out["name"] == org_new and out["new_user"] is True and out["admin"]["role"] == "admin"
+    c = world.signed_in(new_email, temp)
+    me = c.get("/auth/me").json()
+    assert me["org"]["name"] == org_new and me["must_change_password"] is True
+    assert c.post("/auth/change-password", json={"current_password": temp, "new_password": PW}).status_code == 200
+    assert c.get("/auth/me").json()["org"]["role"] == "admin"
+    assert world.q("SELECT 1 FROM audit_log WHERE org_id = %s AND type = 'org_admin_created'", out["org_id"])
+    # an existing person can be the first admin and keeps their own password
+    existing = world.email("already")
+    assert admin.post("/orgs/current/members", json={"email": existing, "name": "Already", "role": "analyst", "initial_password": temp}).status_code == 201
+    ex = world.signed_in(existing, temp)
+    assert ex.post("/auth/change-password", json={"current_password": temp, "new_password": PW}).status_code == 200
+    org_two = f"Org Web Two {world.tag}"
+    r2 = admin.post("/orgs", json={"name": org_two, "admin_email": existing, "admin_name": "ignored"})
+    assert r2.status_code == 201 and r2.json()["new_user"] is False
+    assert org_two in {o["name"] for o in ex.get("/auth/me").json()["orgs"]}
+    # an account that is switched off cannot be the first admin
+    world.x("UPDATE users SET is_active = false WHERE email = %s", existing)
+    off = admin.post("/orgs", json={"name": f"Org Off {world.tag}", "admin_email": existing})
+    assert off.status_code == 409 and off.json()["detail"] == "That account is switched off. Ask an administrator to switch it on."
+
+
 def test_password_rules():
     assert auth.password_problem("short") and auth.password_problem("a" * 200)
     assert auth.password_problem("aaaaaaaaaaaaaaaa") and auth.password_problem("me@example.com@@@@", "ME@example.com@@@@")

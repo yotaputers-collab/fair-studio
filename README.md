@@ -81,7 +81,7 @@ database and start fresh.
   pinned versions, the migration runner and first-admin command against real Postgres 16, the API behind a real nginx using the
   exact config, and all tests. Expect to run `docker compose up --build` once and report any error.
 - No self-service "forgot password", email invitations, two-factor sign-in or single sign-on yet. An admin resets passwords.
-- Organisations are created from the command line only. There is no screen for the audit log yet.
+- Admins create organisations on the **New organisation** page in the web app, or with the command line above. There is no screen for the audit log yet.
 - The lockout counter is in memory: it resets when the API restarts and is per API process.
 - Over plain http (local use) the cookie cannot be marked Secure. Put a TLS reverse proxy in front for anything beyond your own
   machine and set `COOKIE_SECURE=true`. Ports are bound to 127.0.0.1 only.
