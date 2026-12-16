@@ -189,7 +189,7 @@ export default function ScenarioEditor({ projectId, scenarioId, canEdit, roleLab
       </nav>
 
       {step === 0 && (
-        <RiskSuggestPanel canEdit={canEdit} onDrafted={adopt} onSessionEnded={onSessionEnded}
+        <RiskSuggestPanel projectId={projectId} canEdit={canEdit} onDrafted={adopt} onSessionEnded={onSessionEnded}
           onUseName={(name) => { setDraft({ ...draft, name }); setMessage('Risk name filled in. Add the numbers in the Estimate step.'); }} />
       )}
 

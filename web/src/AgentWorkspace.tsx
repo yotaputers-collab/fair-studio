@@ -66,6 +66,7 @@ export default function AgentWorkspace({ projectId, canEdit, onSessionEnded, goP
       const [s, sc] = await Promise.all([listSkills(), listScenarios(projectId)]);
       setSkills(s);
       setScenarios(sc);
+      setScenarioId((cur) => (sc.some((x) => x.id === cur) ? cur : ''));
     } catch (e) {
       if (e instanceof AuthError) { onSessionEnded(); return; }
       setError(e instanceof ApiError ? e.message : 'Something went wrong. Please try again.');
@@ -79,7 +80,7 @@ export default function AgentWorkspace({ projectId, canEdit, onSessionEnded, goP
     setError(''); setNotice(''); setLast(null); setPending([]); setBusy(true);
     setTurns((old) => [...old, { role: 'you', text: q }, { role: 'agent', text: 'Working…' }]);
     try {
-      const out = await askAgent(q, scenarioId || null);
+      const out = await askAgent(q, scenarioId || null, projectId);
       setLast(out);
       setPending(out.pending);
       setTurns((old) => [...old.slice(0, -1),
@@ -143,7 +144,7 @@ export default function AgentWorkspace({ projectId, canEdit, onSessionEnded, goP
           <Card>
             <label htmlFor="aw-scn">About a scenario (optional)</label>
             <select id="aw-scn" value={scenarioId} onChange={(e) => setScenarioId(e.target.value)}>
-              <option value="">No scenario: the whole organisation</option>
+              <option value="">No scenario: the whole project</option>
               {scenarios.map((s) => <option key={s.id} value={s.id}>{s.code} {s.name}</option>)}
             </select>
 

@@ -4,6 +4,7 @@ import { Card } from './components';
 import type { RiskCandidate, ScenarioDetail } from './types';
 
 interface Props {
+  projectId: string;
   canEdit: boolean;
   onDrafted: (d: ScenarioDetail) => void;
   onUseName: (name: string) => void;
@@ -13,7 +14,7 @@ interface Props {
 const REL_TEXT = { high: 'High', medium: 'Medium', low: 'Low' } as const;
 
 /** The AI can propose risks worth assessing. A person drafts one into a scenario, or dismisses it. */
-export default function RiskSuggestPanel({ canEdit, onDrafted, onUseName, onSessionEnded }: Props) {
+export default function RiskSuggestPanel({ projectId, canEdit, onDrafted, onUseName, onSessionEnded }: Props) {
   const [candidates, setCandidates] = useState<RiskCandidate[]>([]);
   const [chosen, setChosen] = useState<Set<number>>(new Set());
   const [reason, setReason] = useState<number | null>(null);
@@ -40,7 +41,7 @@ export default function RiskSuggestPanel({ canEdit, onDrafted, onUseName, onSess
   async function ask() {
     setError(''); setMessage(''); setBusy('ask');
     try {
-      const out = await suggestRisks();
+      const out = await suggestRisks(projectId);
       setCandidates(out.candidates);
       setMessage(out.candidates.length > 0 ? 'The AI proposed risks to assess. Read the reason before you draft one.'
         : 'The AI proposed no new risk. Read its notes, or describe a risk in your own words.');
@@ -54,7 +55,7 @@ export default function RiskSuggestPanel({ canEdit, onDrafted, onUseName, onSess
     setError(''); setMessage(''); setBusy('draft');
     try {
       let last: ScenarioDetail | null = null;
-      for (const c of open) last = await draftRiskCandidate(c.id);
+      for (const c of open) last = await draftRiskCandidate(c.id, projectId);
       setChosen(new Set());
       await load();
       if (last) { setMessage(`Drafted ${last.code}. Check its values in the Estimate step.`); onDrafted(last); }

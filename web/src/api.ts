@@ -197,9 +197,11 @@ export const acceptAiValue = (scenarioId: string, factor: string) =>
 
 // ---- risks the AI suggests for the register ---------------------------------------------------------------------------
 export interface RiskSuggestResult { candidates: RiskCandidate[]; messages: string[]; denied: { tool: string; reason: string }[]; search_ready: boolean }
-export const suggestRisks = () => request<RiskSuggestResult>('POST', '/ai/suggest-risks');
+export const suggestRisks = (projectId?: string | null) =>
+  request<RiskSuggestResult>('POST', `/ai/suggest-risks${qs({ project_id: projectId })}`);
 export const listRiskCandidates = () => request<RiskCandidate[]>('GET', '/risk-candidates');
-export const draftRiskCandidate = (id: number) => request<ScenarioDetail>('POST', `/risk-candidates/${id}/draft`);
+export const draftRiskCandidate = (id: number, projectId?: string | null) =>
+  request<ScenarioDetail>('POST', `/risk-candidates/${id}/draft${qs({ project_id: projectId })}`);
 export const dismissRiskCandidate = (id: number) => request<RiskCandidate>('POST', `/risk-candidates/${id}/dismiss`);
 
 // ---- health checks for one scenario -----------------------------------------------------------------------------------
@@ -227,8 +229,8 @@ export interface AgentAskResult {
   messages: string[]; suggestions: AiSuggestion[]; pending: AiChange[]; trace: AgentTrace[];
   denied: { tool: string; reason: string }[]; search_ready: boolean;
 }
-export const askAgent = (question: string, scenarioId?: string | null) =>
-  request<AgentAskResult>('POST', '/agent/ask', { question, scenario_id: scenarioId ?? null });
+export const askAgent = (question: string, scenarioId?: string | null, projectId?: string | null) =>
+  request<AgentAskResult>('POST', '/agent/ask', { question, scenario_id: scenarioId ?? null, project_id: projectId ?? null });
 
 // ---- setup and workbook import -----------------------------------------------------------------------------------------
 export const createImport = (filename: string, content_base64: string) =>

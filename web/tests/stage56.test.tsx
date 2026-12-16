@@ -60,7 +60,7 @@ it('shows risk suggestions with the reason, and drafts the chosen one', async ()
     'GET /api/risk-candidates': { body: [candidate] },
     'POST /api/risk-candidates/1/draft': { status: 201, body: detail({ code: 'SCN-09' }) },
   });
-  render(<RiskSuggestPanel canEdit onDrafted={onDrafted} onUseName={vi.fn()} onSessionEnded={vi.fn()} />);
+  render(<RiskSuggestPanel projectId="" canEdit onDrafted={onDrafted} onUseName={vi.fn()} onSessionEnded={vi.fn()} />);
   expect(await screen.findByText('Supplier leaks customer records')).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: 'Why this one' }));
   expect(screen.getByText('No vendor data rules')).toBeInTheDocument();
