@@ -1,10 +1,9 @@
 """Row-level security tests. Need a real Postgres built from db/schema.sql + db/init/02_roles.sh.
 Set TEST_DB_OWNER_URL (owner/superuser) and TEST_DB_APP_URL (the application role) to run; skipped otherwise."""
-import os
 import pytest
 
 psycopg = pytest.importorskip("psycopg")
-OWNER, APP = os.environ.get("TEST_DB_OWNER_URL"), os.environ.get("TEST_DB_APP_URL")
+from conftest import APP, OWNER
 pytestmark = pytest.mark.skipif(not (OWNER and APP), reason="no test database configured")
 
 

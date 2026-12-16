@@ -94,6 +94,7 @@ database and start fresh.
 ## Run without Docker
     pip install -e ".[dev]"
     pytest                                          # database tests are skipped unless TEST_DB_OWNER_URL / TEST_DB_APP_URL are set
+                                                    # (or TEST_DB_OWNER_PASSWORD / TEST_DB_APP_PASSWORD, as docker compose sets them)
     python -m fairstudio.cli examples/scn_01.json --seed 1
     cd web && npm install && npm test && npm run dev    # needs the API on port 8000
 

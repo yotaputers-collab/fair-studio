@@ -1,5 +1,6 @@
 import os
 import uuid
+from urllib.parse import quote
 
 import psycopg
 import pytest
@@ -10,7 +11,16 @@ from fairstudio import auth
 from fairstudio.admin import create_org_admin
 from fairstudio.api import app
 
-OWNER, APP = os.environ.get("TEST_DB_OWNER_URL"), os.environ.get("TEST_DB_APP_URL")
+def _db_url(user: str, password: str | None, url: str | None) -> str | None:
+    """Use an explicit URL if given, else build one with the password encoded (it may contain @ or :)."""
+    if url or not password:
+        return url
+    host, port = os.environ.get("TEST_DB_HOST", "db"), os.environ.get("TEST_DB_PORT", "5432")
+    return f"postgresql://{user}:{quote(password, safe='')}@{host}:{port}/fairstudio"
+
+
+OWNER = _db_url("fairstudio_owner", os.environ.get("TEST_DB_OWNER_PASSWORD"), os.environ.get("TEST_DB_OWNER_URL"))
+APP = _db_url("fairstudio_app", os.environ.get("TEST_DB_APP_PASSWORD"), os.environ.get("TEST_DB_APP_URL"))
 needs_db = pytest.mark.skipif(not (OWNER and APP), reason="no test database configured")
 PW = "Orchid-Sunrise-4821"
 

@@ -115,8 +115,11 @@ services:
       migrate:
         condition: service_completed_successfully
     environment:
-      TEST_DB_OWNER_URL: postgresql://fairstudio_owner:${DB_OWNER_PASSWORD}@db:5432/fairstudio
-      TEST_DB_APP_URL: postgresql://fairstudio_app:${APP_DB_PASSWORD}@db:5432/fairstudio
+      # tests/conftest.py builds the URLs from these, so a password with @ or : in it is encoded correctly
+      TEST_DB_HOST: db
+      TEST_DB_PORT: "5432"
+      TEST_DB_OWNER_PASSWORD: ${DB_OWNER_PASSWORD}
+      TEST_DB_APP_PASSWORD: ${APP_DB_PASSWORD}
 
 volumes:
   pgdata:
